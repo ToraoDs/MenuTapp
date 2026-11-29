@@ -15,6 +15,42 @@ const AREAS_LABEL = {
 
 /* ---------- Mapa de imágenes reales (frontend/imagenes/) ---------- */
 const PRODUCT_IMAGES = {
+  // bebidas
+  'agua botella': 'agua botella.jpg',
+  'agua h2o': 'agua h20.jpg',
+  'coca-cola 400 ml': 'coca.jpg',
+  'gaseosa postobón 400 ml': 'postobon.jpg',
+  'jugo hit 200 ml': 'hit 200.jpg',
+  'jugo hit 500 ml': 'hit 500.jpg',
+  'jarra de limonada': 'jarra limonada.jpg',
+  'vaso de limonada': 'limonada.jpg',
+  'pony malta 330 ml': 'ponymalta.jpg',
+  'pony malta mini': 'ponymalta mini.jpg',
+  'té limón/durazno': 'te.jpg',
+  'águila': 'aguila.jpg',
+  'club colombia': 'club colombia.jpg',
+  'coronita': 'coronita.jpg',
+  'heineken': 'heineken.jpg',
+  'águila light': 'light.jpg',
+  'poker': 'poker.jpg',
+  'refajo andina': 'refajo.jpg',
+  'cola y pola': 'cola.jpg',
+  
+
+  // helado
+  'helado popsy': 'helado.jpg',
+
+  // adiciones
+  'aguacate': 'aguacate.jpg',
+  'arepa': 'arepa.jpg',
+  'arroz': 'arroz.jpg',
+  'papa criolla': 'criolla.jpg',
+  'guacamole': 'guacamole.jpg',
+  'papa salada': 'papa salada.jpg',
+  'papas a la francesa': 'papa.jpg',
+  'plátano': 'platano.jpg',
+
+  // demas marikadas 
   'ajiaco normal (22 onz)': 'ajiaco.jpeg',
   'ajiaco pequeño (15 onz)': 'ajiacoPequeño.jpeg',
   'chicharrones': 'chicharrones.jpeg',
