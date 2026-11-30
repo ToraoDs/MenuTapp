@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 TIEMPO_ESPERA = 15.0
 TIPOS_MENU_MESA = frozenset({"menu_actualizado", "mesa_actualizada"})
+TIPOS_CANCELACION = frozenset({"linea_cancelada", "pedido_cancelado"})
 
 
 def _visible(
@@ -30,21 +31,32 @@ def _visible(
     if rol == Rol.ADMINISTRADOR:
         return True
     if rol == Rol.ENCARGADO_AREA:
+        if tipo in TIPOS_CANCELACION:
+            return True
         return (
             tipo in {"comanda_creada", "comanda_estado", "comanda_entregada", "comanda_impresa"}
             and evento.get("area") == (area.value if area else None)
         )
     if rol == Rol.PATINADOR:
+        if tipo in TIPOS_CANCELACION:
+            return True
         if tipo == "comanda_estado":
             return evento.get("estado") == "LISTO"
         return tipo == "comanda_entregada"
     if rol == Rol.MESERO:
+        if tipo in {"cuenta_pagada", "cuenta_cancelada"}:
+            return True
         return (
-            tipo in {"pedido_creado", "pedido_confirmado", "pedido_cancelado"}
+            tipo in {"pedido_creado", "pedido_confirmado", "pedido_cancelado", "linea_cancelada"}
             or tipo.startswith("comanda_")
         ) and evento.get("mesero_id") == usuario_id
     if rol == Rol.CAJERA:
-        return tipo in {"cuenta_enviada_caja", "cuenta_pagada"}
+        return tipo in {
+            "cuenta_enviada_caja",
+            "cuenta_pagada",
+            "pago_parcial",
+            "cuenta_cancelada",
+        } or tipo in TIPOS_CANCELACION
     return False
 
 
@@ -85,7 +97,7 @@ def eventos(token: str = Query(..., min_length=1)):
         usuario_id = usuario.id
         logger.info(
             "SSE autenticado usuario=%s rol=%s area=%s",
-            usuario.username,
+            usuario.usuario,
             rol.value,
             area.value if area else None,
         )

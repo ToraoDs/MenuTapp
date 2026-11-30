@@ -24,7 +24,7 @@ def test_total_pago_y_recibo(client, auth, buscar):
     insuficiente = client.post(
         f"/api/cuentas/{cuenta_id}/pagar",
         headers=auth("cajera"),
-        json={"metodo": "EFECTIVO", "valor": 1000},
+        json={"metodo": "TARJETA", "valor": 60000},
     )
     assert insuficiente.status_code == 422
 

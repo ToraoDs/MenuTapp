@@ -49,13 +49,14 @@
     <button class="btn ghost" id="free">Producto libre</button>
     <button class="btn" id="openAdminMenu">⚙ Gestionar</button>
   </div>
+  <div class="tag w" id="mesaAviso" style="display:none;margin:6px 12px;white-space:normal"></div>
   <div class="split">
     <div class="cats" id="cats"></div>
     <div class="prods"><h3 id="ctitle"></h3><div class="grid" id="grid"></div></div>
   </div>
   <div class="cart">
     <div class="sum" id="cartSum"></div>
-    <button class="btn" id="toOrder">Agregar al pedido</button>
+    <button class="btn" id="toOrder">Revisar pedido</button>
   </div>
 </section>
 
@@ -65,14 +66,11 @@
   <div class="items" id="items"></div>
   <div class="tot">
     <div class="row"><span id="subLbl"></span><span id="sub"></span></div>
-    <div class="row">
-      <div style="display:flex;gap:6px"><button class="chip">% Descuento</button><button class="chip">+ Servicio</button><button class="chip">+ Embalaje</button></div>
-    </div>
-    <div class="row"><span class="tag w" id="paidTag">No pagado</span><span class="big" id="total"></span></div>
+    <div class="row"><span class="tag w" id="paidTag"></span><span class="big" id="total"></span></div>
     <div class="acts">
-      <button class="btn bad" id="cancel">Cancelar</button>
-      <button class="btn ghost" id="pay">Pago</button>
-      <button class="btn ok" id="accept">Aceptar</button>
+      <button class="btn ghost" id="revAdd">Agregar más</button>
+      <button class="btn bad" id="cancel">Cancelar pedido</button>
+      <button class="btn ok" id="accept">Enviar a cocina</button>
     </div>
   </div>
 </section>
@@ -139,6 +137,7 @@
     <select id="cajaEstadoFilter" style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--tx);font:inherit">
       <option value="ABIERTA">Abiertas</option>
       <option value="PAGADA">Pagadas</option>
+      <option value="CANCELADA">Canceladas</option>
       <option value="">Todas</option>
     </select>
     <button class="btn ghost" id="btnRefreshCuentas">↻ Actualizar</button>
@@ -162,7 +161,6 @@
   <button data-go="sales"><b>$</b>Ventas</button>
   <button data-go="menu"><b>🍴</b>Menú</button>
   <button data-go="users" id="navUsers" style="display:none"><b>👤</b>Usuarios</button>
-  <button data-go="more"><b>⋯</b>Más</button>
   <button type="button" id="btnLogout"><b>🚪</b>Salir</button>
   <button data-go="kds" id="navKds" style="display:none"><b>🍳</b>KDS</button>
   <button data-go="reports" id="navReports" style="display:none"><b>📊</b>Reportes</button>
@@ -188,6 +186,6 @@
   </div>
 </div>
 
-<script src="app.js?v=8"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>

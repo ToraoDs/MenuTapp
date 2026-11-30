@@ -7,10 +7,10 @@ Proyecto final de **Programación Avanzada** — Universidad Distrital Francisco
 ## Estado actual
 
 - **Backend completo:** autenticación, usuarios, mesas, menú, pedidos, comandas, cuentas, pagos, recibos, reportes y eventos SSE.
-- **21 pruebas automatizadas** pasando.
+- **29 pruebas automatizadas** pasando.
 - **Impresión simulada:** cada comanda se escribe como ticket de texto en `backend/impresiones/`.
 - **Tiempo real:** los tableros de cocina y caja pueden consumir `GET /api/eventos` mediante Server-Sent Events.
-- **Frontend:** existe una maqueta inicial en `frontend/`, pero todavía no está conectada a la API. El backend la sirve en `/`.
+- **Frontend:** interfaz web en `frontend/` (HTML, CSS y JavaScript sin dependencias) conectada a la API: inicio de sesión por rol, toma y revisión de pedidos, tablero de cocina, caja con pagos parciales, reportes y actualización en vivo por SSE. El backend la sirve en `/`.
 
 ## Tecnologías
 
@@ -92,12 +92,12 @@ Copiar `backend/.env.example` a `backend/.env` y ajustar los valores. Las variab
 
 ## Flujo de uso
 
-1. El mesero inicia sesión y crea un pedido en borrador para una mesa.
+1. El mesero inicia sesión, arma el pedido y lo revisa antes de enviarlo. Las mesas ocupadas se muestran marcadas y siguen seleccionables (el pedido se agrega a la cuenta abierta de esa mesa); la mesa libre más cercana queda preseleccionada.
 2. Al confirmar el pedido, el sistema genera una comanda por área: parrilla, sopas y entradas, o bebidas. Cada comanda se imprime en un archivo de texto.
 3. Cada encargado marca su comanda como `EN_PREPARACION` y luego `LISTO`; el patinador la marca como `ENTREGADO`.
 4. El mesero envía la cuenta a caja cuando el pedido está confirmado.
-5. La cajera consulta la cuenta, registra el pago, calcula el cambio y obtiene el recibo.
-6. Administrador y cajera consultan reportes de ventas por fecha, método de pago, área y producto.
+5. La cajera consulta la cuenta y registra uno o varios pagos (parciales y con distintos medios). En efectivo indica lo recibido y el sistema calcula el cambio; la cuenta cierra cuando el saldo llega a 0 y se obtiene el recibo. Si hace falta, puede cancelar platos mientras la cuenta no tenga pagos.
+6. Administrador y cajera consultan reportes de ventas por fecha, método de pago, área y producto, el historial de ventas pedido por pedido y las cancelaciones con su motivo.
 
 ## Roles y áreas
 
@@ -173,6 +173,7 @@ curl -N "http://127.0.0.1:8000/api/eventos?token=<sse_token>"
 | `GET` | `/api/pedidos/{id}` | Mesero, Administrador | Consultar pedido |
 | `PUT` | `/api/pedidos/{id}` | Mesero, Administrador | Modificar pedido |
 | `DELETE` | `/api/pedidos/{id}` | Mesero, Administrador | Cancelar pedido lógicamente |
+| `DELETE` | `/api/pedidos/{id}/lineas/{linea_id}` | Mesero (borrador propio), Cajera, Administrador | Cancelar un plato con motivo |
 | `POST` | `/api/pedidos/{id}/confirmar` | Mesero, Administrador | Confirmar y generar comandas |
 | `GET` | `/api/comandas` | Encargado de área, Patinador, Administrador | Listar comandas |
 | `PUT` | `/api/comandas/{id}/estado` | Encargado de área, Administrador | Cambiar estado |
@@ -183,21 +184,27 @@ curl -N "http://127.0.0.1:8000/api/eventos?token=<sse_token>"
 | `GET` | `/api/cuentas/mesa/{numero}` | Cajera, Administrador | Cuenta abierta de una mesa |
 | `GET` | `/api/cuentas/{id}` | Cajera, Administrador | Consultar cuenta |
 | `POST` | `/api/cuentas/{id}/enviar-caja` | Mesero, Administrador | Enviar cuenta a caja |
-| `POST` | `/api/cuentas/{id}/pagar` | Cajera, Administrador | Registrar pago y cerrar cuenta |
+| `POST` | `/api/cuentas/{id}/pagar` | Cajera, Administrador | Registrar un pago (parcial o total); la cuenta cierra con saldo 0 |
 | `GET` | `/api/cuentas/{id}/recibo` | Cajera, Administrador | Consultar recibo |
 | `GET` | `/api/reportes/ventas` | Cajera, Administrador | Reporte de ventas por rango |
 | `GET` | `/api/reportes/productos` | Cajera, Administrador | Productos más vendidos |
+| `GET` | `/api/reportes/ventas/detalle` | Cajera, Administrador | Historial de ventas pedido por pedido |
+| `GET` | `/api/reportes/cancelaciones` | Cajera, Administrador | Platos y pedidos cancelados con motivo y responsable |
 
 ## Reglas de negocio
 
 - Todo pedido requiere una mesa y un mesero.
-- Solo puede existir una cuenta abierta por mesa.
+- Solo puede existir una cuenta abierta por mesa. Un pedido nuevo sobre una mesa ocupada se agrega a esa cuenta.
 - Los precios y las opciones se calculan y validan en el servidor.
 - Un producto libre requiere nombre, precio y área.
 - Las comandas siguen el orden `PENDIENTE → EN_PREPARACION → LISTO → ENTREGADO`, guardando la hora de cada cambio.
 - Un pedido se puede modificar o cancelar mientras todas sus comandas estén `PENDIENTE`. Si ya está en preparación, solo el administrador puede hacerlo.
 - La cancelación es lógica: el pedido conserva su historial, se marca `CANCELADO` y deja de sumar en la cuenta.
-- Cada cuenta admite un único pago y el valor recibido debe cubrir el total; el cambio se guarda y se muestra en el recibo.
+- Una cuenta admite varios pagos (parciales y con distintos medios). Cada pago aplica `min(recibido, saldo)` y la cuenta se cierra solo cuando el saldo llega a 0. Solo el efectivo admite cambio; tarjeta y transferencia no pueden superar el saldo.
+- Con pagos registrados no se pueden cancelar pedidos ni platos, ni modificar pedidos de esa cuenta.
+- Cancelar un plato de un pedido ya enviado lo marca cancelado (deja de sumar y sale de la comanda); en un borrador lo elimina. Si la cuenta se queda sin pedidos activos pasa a `CANCELADA` y la mesa se libera.
+- En el tablero de cocina, los platos cancelados de una comanda activa se muestran tachados con su motivo; una comanda sin platos activos pasa a `CANCELADA` y deja de ofrecer reimpresión.
+- Cancelar platos: el mesero solo en borradores propios; la cajera y el administrador también en pedidos enviados. Las cancelaciones de pedidos enviados aparecen en el reporte de cancelaciones.
 - Los productos, categorías, grupos y opciones se desactivan lógicamente para no romper pedidos históricos.
 - El reporte de ventas usa cuentas pagadas y fechas en la zona horaria configurada.
 
@@ -211,10 +218,10 @@ cd backend
 Resultado esperado:
 
 ```
-21 passed
+29 passed
 ```
 
-Las pruebas cubren autenticación y permisos, menú y áreas, CRUD administrativo, validación de pedidos y opciones, generación y transiciones de comandas, impresión/reimpresión, entrega, cuentas, pagos, recibos, reportes y token SSE.
+Las pruebas cubren autenticación y permisos, menú y áreas, CRUD administrativo, validación de pedidos y opciones, generación y transiciones de comandas, impresión/reimpresión, entrega, cuentas, pagos parciales y mixtos, cancelación de pedidos y platos, recibos, reportes (incluido historial y cancelaciones) y token SSE.
 
 ## Estructura del proyecto
 
@@ -238,14 +245,14 @@ backend/
       menu.py            # Menú, mesas y CRUD administrativo
       pedidos.py         # Pedidos y comandas
       cuentas.py         # Caja, pagos y recibos
-      reportes.py        # Reportes de ventas y productos
+      reportes.py        # Ventas, productos, historial por pedido y cancelaciones
       eventos.py         # Endpoint SSE
   alembic/               # Migraciones
   tests/
   pdv.db                 # Base de datos SQLite (generada)
   impresiones/           # Tickets simulados (generada)
   logs/                  # Logs (generada)
-frontend/                # Maqueta inicial, aún no conectada
+frontend/                # Interfaz web conectada a la API (index.html, app.js, styles.css)
 documentos/              # Documento del proyecto y diagramas
 ```
 

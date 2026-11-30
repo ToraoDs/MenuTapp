@@ -37,11 +37,13 @@ class EstadoComanda(str, Enum):
     EN_PREPARACION = "EN_PREPARACION"
     LISTO = "LISTO"
     ENTREGADO = "ENTREGADO"
+    CANCELADA = "CANCELADA"
 
 
 class EstadoCuenta(str, Enum):
     ABIERTA = "ABIERTA"
     PAGADA = "PAGADA"
+    CANCELADA = "CANCELADA"
 
 
 class EstadoPedido(str, Enum):
@@ -58,6 +60,7 @@ class MetodoPago(str, Enum):
     EFECTIVO = "EFECTIVO"
     TARJETA = "TARJETA"
     TRANSFERENCIA = "TRANSFERENCIA"
+    MIXTO = "MIXTO"
 
 
 def enum_column(enum_type):
@@ -118,6 +121,10 @@ class Mesa(Base):
         cuenta = self.cuenta_abierta_obj
         return bool(cuenta and cuenta.enviada_caja_en)
 
+    @property
+    def ocupada(self) -> bool:
+        return self.cuenta_abierta_obj is not None and self.total_actual > 0
+
 
 class Cuenta(Base):
     __tablename__ = "cuentas"
@@ -146,8 +153,8 @@ class Cuenta(Base):
     pedidos: Mapped[list["Pedido"]] = relationship(
         back_populates="cuenta", order_by="Pedido.id", cascade="all, delete-orphan"
     )
-    pago: Mapped["Pago | None"] = relationship(
-        back_populates="cuenta", uselist=False, cascade="all, delete-orphan"
+    pagos: Mapped[list["Pago"]] = relationship(
+        back_populates="cuenta", order_by="Pago.id", cascade="all, delete-orphan"
     )
 
     @property
@@ -159,6 +166,18 @@ class Cuenta(Base):
     @property
     def mesa_numero(self) -> int:
         return self.mesa.numero
+
+    @property
+    def pago(self) -> "Pago | None":
+        return self.pagos[0] if self.pagos else None
+
+    @property
+    def pagado(self) -> int:
+        return sum(pago.monto for pago in self.pagos)
+
+    @property
+    def saldo(self) -> int:
+        return max(self.total - self.pagado, 0)
 
 
 class Pedido(Base):
@@ -195,7 +214,7 @@ class Pedido(Base):
 
     @property
     def total(self) -> int:
-        return sum(linea.subtotal for linea in self.lineas)
+        return sum(linea.subtotal for linea in self.lineas if linea.activa)
 
     @property
     def confirmado(self) -> bool:
@@ -214,7 +233,13 @@ class Pedido(Base):
         if not self.comandas:
             return EstadoPedido.BORRADOR
 
-        estados = {comanda.estado for comanda in self.comandas}
+        estados = {
+            comanda.estado
+            for comanda in self.comandas
+            if comanda.estado != EstadoComanda.CANCELADA
+        }
+        if not estados:
+            return EstadoPedido.CANCELADO
         if estados <= {EstadoComanda.ENTREGADO}:
             return EstadoPedido.ENTREGADO
         if estados <= {EstadoComanda.LISTO, EstadoComanda.ENTREGADO}:
@@ -271,6 +296,11 @@ class LineaPedido(Base):
     observacion: Mapped[str] = mapped_column(String(500), default="")
     opciones: Mapped[list[str]] = mapped_column(JSON, default=list)
     area: Mapped[AreaPreparacion] = mapped_column(enum_column(AreaPreparacion))
+    cancelada_en: Mapped[datetime | None] = mapped_column(default=None)
+    cancelada_por_id: Mapped[int | None] = mapped_column(
+        ForeignKey("usuarios.id"), default=None
+    )
+    motivo_cancelacion: Mapped[str] = mapped_column(String(500), default="")
 
     __table_args__ = (
         Index("ix_lineas_pedido_pedido_id", "pedido_id"),
@@ -279,6 +309,13 @@ class LineaPedido(Base):
 
     pedido: Mapped[Pedido] = relationship(back_populates="lineas")
     comanda: Mapped[Comanda | None] = relationship(back_populates="lineas")
+    cancelada_por: Mapped[Usuario | None] = relationship(
+        foreign_keys=[cancelada_por_id]
+    )
+
+    @property
+    def activa(self) -> bool:
+        return self.cancelada_en is None
 
     @property
     def subtotal(self) -> int:
@@ -289,16 +326,17 @@ class Pago(Base):
     __tablename__ = "pagos"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    cuenta_id: Mapped[int] = mapped_column(ForeignKey("cuentas.id"), unique=True)
+    cuenta_id: Mapped[int] = mapped_column(ForeignKey("cuentas.id"))
     metodo: Mapped[MetodoPago] = mapped_column(enum_column(MetodoPago))
     valor: Mapped[int]
+    monto: Mapped[int] = mapped_column(default=0)
     cambio: Mapped[int] = mapped_column(default=0)
     pagado_en: Mapped[datetime] = mapped_column(default=utcnow)
     numero_recibo: Mapped[str] = mapped_column(String(30), unique=True)
 
     __table_args__ = (Index("ix_pagos_pagado_en", "pagado_en"),)
 
-    cuenta: Mapped[Cuenta] = relationship(back_populates="pago")
+    cuenta: Mapped[Cuenta] = relationship(back_populates="pagos")
 
 
 class Categoria(Base):

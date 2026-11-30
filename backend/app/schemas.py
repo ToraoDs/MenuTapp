@@ -113,6 +113,7 @@ class MesaOut(ORMModel):
     cuenta_id: int | None
     total_actual: int
     enviada_caja: bool
+    ocupada: bool
 
 
 class MesaIn(BaseModel):
@@ -241,6 +242,10 @@ class LineaOut(ORMModel):
     opciones: list[str]
     area: AreaPreparacion
     subtotal: int
+    activa: bool
+    cancelada_en: datetime | None
+    cancelada_por_id: int | None
+    motivo_cancelacion: str
 
 
 class ComandaOut(ORMModel):
@@ -291,6 +296,7 @@ class PagoOut(ORMModel):
     id: int
     metodo: MetodoPago
     valor: int
+    monto: int
     cambio: int
     pagado_en: datetime
     numero_recibo: str
@@ -305,7 +311,10 @@ class CuentaOut(ORMModel):
     enviada_caja_en: datetime | None
     total: int
     total_cobrado: int | None
+    pagado: int
+    saldo: int
     pedidos: list[PedidoOut]
+    pagos: list[PagoOut]
     pago: PagoOut | None
 
 
@@ -313,12 +322,15 @@ class ReciboOut(BaseModel):
     numero_recibo: str
     cuenta_id: int
     mesa_numero: int
-    cerrada_en: datetime
+    cerrada_en: datetime | None
     lineas: list[LineaOut]
     total: int
     metodo: MetodoPago
     valor: int
     cambio: int
+    pagos: list[PagoOut]
+    pagado: int
+    saldo: int
 
 
 class VentaMetodoOut(BaseModel):
@@ -364,3 +376,70 @@ class ReporteProductosOut(BaseModel):
     hasta: str
     zona_horaria: str
     productos: list[ProductoVendidoOut]
+
+
+class LineaReporteOut(BaseModel):
+    nombre: str
+    cantidad: int
+    precio_unitario: int
+    subtotal: int
+    opciones: list[str]
+    observacion: str
+
+
+class PagoReporteOut(BaseModel):
+    metodo: MetodoPago
+    monto: int
+    valor: int
+    cambio: int
+    numero_recibo: str
+
+
+class VentaPedidoOut(BaseModel):
+    pedido_id: int
+    cuenta_id: int
+    mesa_numero: int
+    mesero: str
+    creado_en: datetime
+    pagado_en: datetime | None
+    total: int
+    lineas: list[LineaReporteOut]
+    pagos: list[PagoReporteOut]
+
+
+class ReporteVentasDetalleOut(BaseModel):
+    desde: str
+    hasta: str
+    zona_horaria: str
+    total: int
+    pedidos: list[VentaPedidoOut]
+
+
+class PlatoCanceladoOut(BaseModel):
+    linea_id: int
+    nombre: str
+    cantidad: int
+    subtotal: int
+    motivo: str
+    cancelada_en: datetime
+    cancelada_por: str
+
+
+class CancelacionPedidoOut(BaseModel):
+    pedido_id: int
+    cuenta_id: int
+    mesa_numero: int
+    mesero: str
+    pedido_cancelado: bool
+    motivo_pedido: str
+    total_cancelado: int
+    platos: list[PlatoCanceladoOut]
+
+
+class ReporteCancelacionesOut(BaseModel):
+    desde: str
+    hasta: str
+    zona_horaria: str
+    total_cancelado: int
+    platos_cancelados: int
+    pedidos: list[CancelacionPedidoOut]

@@ -35,6 +35,26 @@ def _publicar(tipo: str, **datos) -> None:
     evento_bus.publicar({"tipo": tipo, **datos})
 
 
+def _cerrar_cuenta_si_vacia(db: Session, cuenta: Cuenta) -> bool:
+    """Cierra la cuenta y libera la mesa cuando ya no quedan pedidos activos."""
+    if cuenta.estado != EstadoCuenta.ABIERTA:
+        return False
+    if any(pedido.cancelado_en is None for pedido in cuenta.pedidos):
+        return False
+
+    cuenta.estado = EstadoCuenta.CANCELADA
+    cuenta.cerrada_en = utcnow()
+    cuenta.total_cobrado = sum(pago.monto for pago in cuenta.pagos)
+    db.flush()
+    _publicar(
+        "cuenta_cancelada",
+        cuenta_id=cuenta.id,
+        mesa_numero=cuenta.mesa_numero,
+        total=cuenta.total_cobrado,
+    )
+    return True
+
+
 def construir_linea(db: Session, data: LineaIn) -> LineaPedido:
     if data.producto_id is None:
         return LineaPedido(
@@ -143,12 +163,13 @@ def confirmar_pedido(db: Session, pedido: Pedido) -> Pedido:
         raise DomainError("La cuenta ya está cerrada")
     if pedido.comandas:
         raise DomainError("El pedido ya fue confirmado")
-    if not pedido.lineas:
+    if not any(linea.activa for linea in pedido.lineas):
         raise DomainError("El pedido no tiene líneas")
 
     por_area: dict[AreaPreparacion, list[LineaPedido]] = {}
     for linea in pedido.lineas:
-        por_area.setdefault(linea.area, []).append(linea)
+        if linea.activa:
+            por_area.setdefault(linea.area, []).append(linea)
 
     for area, lineas in por_area.items():
         comanda = Comanda(
@@ -204,6 +225,8 @@ def reemplazar_lineas(db: Session, pedido: Pedido, lineas: list[LineaIn]) -> Ped
         raise DomainError("No se puede modificar un pedido cancelado")
     if pedido.cuenta.estado != EstadoCuenta.ABIERTA:
         raise DomainError("No se puede modificar un pedido de una cuenta pagada")
+    if pedido.cuenta.pagos:
+        raise DomainError("La cuenta ya tiene pagos registrados; no se puede modificar el pedido")
     pedido.comandas.clear()
     pedido.lineas.clear()
     db.flush()
@@ -213,6 +236,13 @@ def reemplazar_lineas(db: Session, pedido: Pedido, lineas: list[LineaIn]) -> Ped
     return pedido
 
 
+def _validar_sin_pagos(cuenta: Cuenta) -> None:
+    if cuenta.pagos:
+        raise DomainError(
+            "La cuenta ya tiene pagos registrados; no se pueden cancelar pedidos ni platos"
+        )
+
+
 def cancelar_pedido(
     db: Session, pedido: Pedido, usuario: Usuario, motivo: str = ""
 ) -> None:
@@ -220,10 +250,23 @@ def cancelar_pedido(
         raise DomainError("El pedido ya está cancelado")
     if pedido.cuenta.estado != EstadoCuenta.ABIERTA:
         raise DomainError("No se puede cancelar un pedido de una cuenta pagada")
+    _validar_sin_pagos(pedido.cuenta)
 
+    motivo = motivo.strip()
     pedido.cancelado_en = utcnow()
     pedido.cancelado_por_id = usuario.id
-    pedido.motivo_cancelacion = motivo.strip()
+    pedido.motivo_cancelacion = motivo
+
+    for linea in pedido.lineas:
+        if linea.cancelada_en is None:
+            linea.cancelada_en = pedido.cancelado_en
+            linea.cancelada_por_id = usuario.id
+            linea.motivo_cancelacion = motivo
+    for comanda in pedido.comandas:
+        if comanda.estado != EstadoComanda.ENTREGADO:
+            comanda.estado = EstadoComanda.CANCELADA
+
+    _cerrar_cuenta_si_vacia(db, pedido.cuenta)
     db.commit()
     _publicar(
         "pedido_cancelado",
@@ -235,17 +278,90 @@ def cancelar_pedido(
     )
 
 
+def cancelar_linea(
+    db: Session, linea: LineaPedido, usuario: Usuario, motivo: str = ""
+) -> Pedido:
+    pedido = linea.pedido
+    if pedido.cancelado_en is not None:
+        raise DomainError("El pedido está cancelado")
+    if pedido.cuenta.estado != EstadoCuenta.ABIERTA:
+        raise DomainError("No se puede cancelar una línea de una cuenta cerrada")
+    if linea.cancelada_en is not None:
+        raise DomainError("La línea ya está cancelada")
+    _validar_sin_pagos(pedido.cuenta)
+
+    motivo = motivo.strip()
+
+    if not pedido.comandas:
+        pedido.lineas.remove(linea)
+        db.flush()
+        if not pedido.lineas:
+            pedido.cancelado_en = utcnow()
+            pedido.cancelado_por_id = usuario.id
+            pedido.motivo_cancelacion = motivo or "Pedido vacío"
+        _cerrar_cuenta_si_vacia(db, pedido.cuenta)
+        db.commit()
+        db.refresh(pedido)
+        return pedido
+
+    linea.cancelada_en = utcnow()
+    linea.cancelada_por_id = usuario.id
+    linea.motivo_cancelacion = motivo
+
+    if linea.comanda is not None and not any(
+        otra.activa for otra in linea.comanda.lineas
+    ):
+        linea.comanda.estado = EstadoComanda.CANCELADA
+
+    if not any(otra.activa for otra in pedido.lineas):
+        pedido.cancelado_en = utcnow()
+        pedido.cancelado_por_id = usuario.id
+        pedido.motivo_cancelacion = motivo or "Todas las líneas fueron canceladas"
+        for comanda in pedido.comandas:
+            if comanda.estado != EstadoComanda.ENTREGADO:
+                comanda.estado = EstadoComanda.CANCELADA
+
+    _cerrar_cuenta_si_vacia(db, pedido.cuenta)
+    db.commit()
+    db.refresh(pedido)
+
+    _publicar(
+        "linea_cancelada",
+        linea_id=linea.id,
+        pedido_id=pedido.id,
+        comanda_id=linea.comanda_id,
+        cuenta_id=pedido.cuenta_id,
+        mesa_numero=pedido.mesa_numero,
+        mesero_id=pedido.mesero_id,
+        cancelado_por_id=usuario.id,
+        motivo=motivo,
+    )
+    if pedido.cancelado_en is not None:
+        _publicar(
+            "pedido_cancelado",
+            pedido_id=pedido.id,
+            cuenta_id=pedido.cuenta_id,
+            mesa_numero=pedido.mesa_numero,
+            mesero_id=pedido.mesero_id,
+            cancelado_por_id=usuario.id,
+        )
+    return pedido
+
+
 def cambiar_estado_comanda(
     db: Session, comanda: Comanda, nuevo: EstadoComanda
 ) -> Comanda:
     if comanda.pedido.cancelado_en is not None:
         raise DomainError("La comanda pertenece a un pedido cancelado")
+    if comanda.estado == EstadoComanda.CANCELADA:
+        raise DomainError("La comanda está cancelada")
 
     transiciones = {
         EstadoComanda.PENDIENTE: {EstadoComanda.EN_PREPARACION},
         EstadoComanda.EN_PREPARACION: {EstadoComanda.LISTO},
         EstadoComanda.LISTO: {EstadoComanda.ENTREGADO},
         EstadoComanda.ENTREGADO: set(),
+        EstadoComanda.CANCELADA: set(),
     }
     if nuevo not in transiciones[comanda.estado]:
         raise DomainError(
@@ -311,8 +427,12 @@ def registrar_pago(
 ) -> Pago:
     if cuenta.estado != EstadoCuenta.ABIERTA:
         raise DomainError("La cuenta ya está cerrada")
-    if cuenta.pago is not None:
-        raise DomainError("La cuenta ya tiene un pago registrado")
+    if metodo == MetodoPago.MIXTO:
+        raise DomainError(
+            "MIXTO describe un recibo con varios medios; registra cada pago por separado"
+        )
+    if valor <= 0:
+        raise DomainError("El valor recibido debe ser mayor que cero")
 
     activos = [pedido for pedido in cuenta.pedidos if pedido.cancelado_en is None]
     if not activos:
@@ -323,28 +443,66 @@ def registrar_pago(
     total = sum(pedido.total for pedido in activos)
     if total <= 0:
         raise DomainError("La cuenta no tiene productos")
-    if valor < total:
-        raise DomainError(f"El valor recibido no cubre el total de {total}")
+
+    pagado_previo = sum(pago.monto for pago in cuenta.pagos)
+    saldo = total - pagado_previo
+    if saldo <= 0:
+        raise DomainError("La cuenta ya está pagada")
+
+    if metodo == MetodoPago.EFECTIVO:
+        monto = min(valor, saldo)
+        cambio = max(valor - saldo, 0)
+    else:
+        if valor > saldo:
+            raise DomainError(
+                f"El valor excede el saldo pendiente ({saldo}); solo el efectivo admite cambio"
+            )
+        monto = valor
+        cambio = 0
+
+    numero_recibo = f"REC-{cuenta.id:06d}"
+    if cuenta.pagos:
+        numero_recibo = f"{numero_recibo}-{len(cuenta.pagos) + 1}"
 
     pago = Pago(
         cuenta=cuenta,
         metodo=metodo,
         valor=valor,
-        cambio=valor - total,
-        numero_recibo=f"REC-{cuenta.id:06d}",
+        monto=monto,
+        cambio=cambio,
+        numero_recibo=numero_recibo,
     )
-    cuenta.estado = EstadoCuenta.PAGADA
-    cuenta.cerrada_en = utcnow()
-    cuenta.total_cobrado = total
     db.add(pago)
+    db.flush()
+
+    pagado = pagado_previo + monto
+    if pagado >= total:
+        cuenta.estado = EstadoCuenta.PAGADA
+        cuenta.cerrada_en = utcnow()
+        cuenta.total_cobrado = total
+
     db.commit()
     db.refresh(pago)
-    _publicar(
-        "cuenta_pagada",
-        cuenta_id=cuenta.id,
-        mesa_numero=cuenta.mesa_numero,
-        total=total,
-        metodo=metodo.value,
-        numero_recibo=pago.numero_recibo,
-    )
+
+    if cuenta.estado == EstadoCuenta.PAGADA:
+        _publicar(
+            "cuenta_pagada",
+            cuenta_id=cuenta.id,
+            mesa_numero=cuenta.mesa_numero,
+            total=total,
+            metodo=metodo.value,
+            numero_recibo=pago.numero_recibo,
+        )
+    else:
+        _publicar(
+            "pago_parcial",
+            cuenta_id=cuenta.id,
+            mesa_numero=cuenta.mesa_numero,
+            total=total,
+            monto=monto,
+            pagado=pagado,
+            saldo=max(total - pagado, 0),
+            metodo=metodo.value,
+            numero_recibo=pago.numero_recibo,
+        )
     return pago

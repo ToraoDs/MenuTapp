@@ -12,11 +12,12 @@ from ..models import (
     Cuenta,
     EstadoCuenta,
     Mesa,
+    MetodoPago,
     Pedido,
     Rol,
     Usuario,
 )
-from ..schemas import CuentaOut, LineaOut, PagoIn, ReciboOut
+from ..schemas import CuentaOut, LineaOut, PagoIn, PagoOut, ReciboOut
 from ..security import requiere_roles
 from ..services import DomainError, enviar_cuenta_a_caja, registrar_pago
 
@@ -29,7 +30,7 @@ ZONA = ZoneInfo(settings.app_timezone)
 def _opciones_cuenta():
     return (
         selectinload(Cuenta.mesa),
-        selectinload(Cuenta.pago),
+        selectinload(Cuenta.pagos),
         selectinload(Cuenta.pedidos).selectinload(Pedido.lineas),
         selectinload(Cuenta.pedidos).selectinload(Pedido.comandas).selectinload(Comanda.lineas),
         selectinload(Cuenta.pedidos).selectinload(Pedido.mesero),
@@ -46,8 +47,8 @@ def _cargar_cuenta(db: Session, cuenta_id: int) -> Cuenta:
 
 
 def _recibo(cuenta: Cuenta) -> ReciboOut:
-    pago = cuenta.pago
-    if pago is None:
+    pagos = list(cuenta.pagos)
+    if not pagos:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "La cuenta todavía no tiene pago registrado"
         )
@@ -56,18 +57,29 @@ def _recibo(cuenta: Cuenta) -> ReciboOut:
         for pedido in cuenta.pedidos
         if pedido.cancelado_en is None
         for linea in pedido.lineas
+        if linea.activa
     ]
     total = cuenta.total_cobrado if cuenta.total_cobrado is not None else cuenta.total
+    pagado = sum(pago.monto for pago in pagos)
+    saldo = max(total - pagado, 0)
+    metodo = (
+        pagos[0].metodo
+        if len({pago.metodo for pago in pagos}) == 1
+        else MetodoPago.MIXTO
+    )
     return ReciboOut(
-        numero_recibo=pago.numero_recibo,
+        numero_recibo=pagos[-1].numero_recibo,
         cuenta_id=cuenta.id,
         mesa_numero=cuenta.mesa_numero,
         cerrada_en=cuenta.cerrada_en,
         lineas=[LineaOut.model_validate(linea) for linea in lineas],
         total=total,
-        metodo=pago.metodo,
-        valor=pago.valor,
-        cambio=pago.cambio,
+        metodo=metodo,
+        valor=sum(pago.valor for pago in pagos),
+        cambio=sum(pago.cambio for pago in pagos),
+        pagos=[PagoOut.model_validate(pago) for pago in pagos],
+        pagado=pagado,
+        saldo=saldo,
     )
 
 

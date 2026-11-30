@@ -1,11 +1,31 @@
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const money = n => '$ ' + Number(n || 0).toLocaleString('es-CO');
+const getToken = () => localStorage.getItem('pdv_token');
+const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fechaHora = iso => {
+  if (!iso) return '';
+  const conZona = /[zZ]$|[+-]\d\d:\d\d$/.test(iso) ? iso : iso + 'Z';
+  return new Date(conZona).toLocaleString('es-CO', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+};
+function htmlLineas(lineas, cancelarEn = null) {
+  if (!lineas || !lineas.length) return '';
+  return `<div style="font-size:13px;display:grid;gap:3px;margin:6px 0">${lineas.map(l => {
+    const anulada = l.activa === false;
+    const opts = (l.opciones || []).length ? ` <small style="color:var(--mut)">(${esc(l.opciones.join(', '))})</small>` : '';
+    const obs = l.observacion ? ` <small style="color:var(--mut)">· ${esc(l.observacion)}</small>` : '';
+    const motivo = anulada && l.motivo_cancelacion ? ` <small style="color:var(--bad)">· ${esc(l.motivo_cancelacion)}</small>` : '';
+    const quitar = cancelarEn && !anulada && l.id
+      ? ` <button data-cancelar-linea="${l.id}" data-pedido="${cancelarEn}" aria-label="Cancelar plato" style="color:var(--bad);font-size:15px;padding:0 6px">✕</button>`
+      : '';
+    return `<div><span style="${anulada ? 'text-decoration:line-through;opacity:.6' : ''}">${l.cantidad}× ${esc(l.nombre)}${opts}${obs} — ${money(l.subtotal)}</span>${motivo}${quitar}</div>`;
+  }).join('')}</div>`;
+}
 
 let MENU = [];
 let ADMIN_MENU = [];
 let ADMIN_GRUPOS = [];
 let adminTab = 'cats';
-let orders = [], draft = null, seq = 13, filter = 'all', cat = 0, cur = null, curOpts = [], curQty = 1, openId = null;
+let draft = null, filter = 'all', cat = 0, cur = null, curOpts = [], curQty = 1, openId = null;
 
 const AREAS_LABEL = {
   PARRILLA: 'Parrilla',
@@ -101,8 +121,8 @@ const ROLES_LABEL = {
 const ROL_PERMISOS = {
   ADMINISTRADOR: {
     inicio: 'orders',
-    nav: ['orders', 'sales', 'menu', 'users', 'reports', 'more'],
-    vistas: ['orders', 'sales', 'menu', 'detail', 'admin-menu', 'users', 'kds', 'reports', 'more']
+    nav: ['orders', 'sales', 'menu', 'users', 'reports'],
+    vistas: ['orders', 'sales', 'menu', 'detail', 'admin-menu', 'users', 'kds', 'reports']
   },
   MESERO: {
     inicio: 'orders',
@@ -233,23 +253,8 @@ const mins = o => Math.max(0, Math.floor((Date.now() - o.t) / 60000));
 const hhmm = d => d.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit', hour12: false });
 
 /* ---------- Pedidos ---------- */
-function renderOrders() {
-  const pend = orders.filter(o => !o.paid).length, paid = orders.length - pend;
-  const F = [['all', 'Todo'], ['pend', 'Pendiente', pend], ['paid', 'Pagado', paid]];
-  $('#chips').innerHTML = F.map(f => `<button class="chip ${filter === f[0] ? 'on' : ''}" data-f="${f[0]}">${f[1]}${f[2] ? `<i>${f[2]}</i>` : ''}</button>`).join('');
-  const L = orders.filter(o => filter === 'all' || (filter === 'pend') !== o.paid).slice().reverse();
-  $('#orderList').innerHTML = L.length ? L.map(o => `<button class="order ${o.paid ? 'paid' : ''}" data-id="${o.id}">
-    <div class="row"><b>#${o.id} · En el local</b><span>${money(total(o))}</span></div>
-    <div class="row"><span><span class="tag">PDV</span> <span class="tag ${o.paid ? 'g' : 'w'}">${o.paid ? 'Pagado' : 'No pagado'}</span></span>
-    <small style="color:var(--mut)">${hhmm(new Date(o.t))} · ${mins(o)} min</small></div>
-    <small style="color:var(--mut)">${count(o)} producto(s)</small>
-  </button>`).join('')
-    : '<div class="empty">No hay pedidos todavía.<br>Toca «Nuevo pedido» para crear el primero.</div>';
-}
-
-$('#chips').onclick = e => { const b = e.target.closest('[data-f]'); if (b) { filter = b.dataset.f; renderOrders(); } };
-$('#orderList').onclick = e => { const b = e.target.closest('[data-id]'); if (b) { openId = +b.dataset.id; renderDetail(orders.find(o => o.id === openId), true); go('detail'); } };
-$('#newOrder').onclick = () => { draft = { id: seq, t: Date.now(), lines: [], paid: false }; cat = 0; $('#q').value = ''; renderMenu(); go('menu'); };
+$('#chips').onclick = e => { const b = e.target.closest('[data-f]'); if (b) { filter = b.dataset.f; renderPedidosAPI(); } };
+$('#newOrder').onclick = () => { draft = { t: Date.now(), lines: [], paid: false }; cat = 0; $('#q').value = ''; renderMenu(); go('menu'); };
 
 /* ---------- Menú (conectado a /api/menu) ---------- */
 function renderMenu() {
@@ -298,12 +303,17 @@ $('#free').onclick = () => {
   if (!n) return;
   const v = parseInt(prompt('Precio (COP)'), 10);
   if (v > 0) {
-    if (!draft) draft = { id: seq, t: Date.now(), lines: [], paid: false };
+    if (!draft) draft = { t: Date.now(), lines: [], paid: false };
     draft.lines.push({ producto_id: null, name: n.toUpperCase(), qty: 1, unit: v, opts: [], opcion_ids: [] });
     renderMenu();
   }
 };
-$('#toOrder').onclick = () => { if (!draft || !draft.lines.length) { alert('Agrega al menos un producto.'); return; } renderDetail(draft, false); go('detail'); };
+$('#toOrder').onclick = () => {
+  if (!draft || !draft.lines.length) { alert('Agrega al menos un producto.'); return; }
+  REVISION = { modo: 'draft', pedidoId: null };
+  renderRevision();
+  go('detail');
+};
 
 /* ---------- Producto (personalización desde JSON de API) ---------- */
 function openProduct(p) {
@@ -361,7 +371,7 @@ document.addEventListener('keydown', e => {
 });
 
 $('#mAdd').onclick = () => {
-  if (!draft) draft = { id: seq, t: Date.now(), lines: [], paid: false };
+  if (!draft) draft = { t: Date.now(), lines: [], paid: false };
   const grupos = cur.grupos || [];
   const elegidas = grupos.flatMap((g, gi) => curOpts[gi].map(oi => g.opciones[oi]));
   draft.lines.push({
@@ -1001,32 +1011,122 @@ $('#adminContent').onclick = e => {
   if (actOpt) return reactivarOpcion(+actOpt.dataset.actOpt);
 };
 
-/* ---------- Detalle del pedido ---------- */
-function renderDetail(o, saved) {
-  $('#dh').className = 'dh' + (o.paid ? ' paid' : '');
-  $('#dh').innerHTML = `<span>#${o.id} · En el local · ${o.paid ? 'Pagado' : 'Pendiente'}</span><button id="dx" aria-label="Cerrar">✕</button>`;
-  $('#dx').onclick = () => { saved ? (renderOrders(), go('orders')) : go('menu'); };
-  $('#items').innerHTML = o.lines.length ? o.lines.map((l, i) => `<div class="line"><div>${l.qty} ${l.name}${l.opts.length ? `<small>${l.opts.join(', ')}</small>` : ''}</div>
-    <div style="display:flex;align-items:center">${money(l.unit * l.qty).slice(2)}<button data-rm="${i}" aria-label="Quitar ${l.name}">✕</button></div></div>`).join('')
-    : '<div class="empty">El pedido está vacío. Vuelve al menú para agregar productos.</div>';
-  $('#subLbl').textContent = `Subtotal productos (${count(o)})`;
-  $('#sub').textContent = total(o).toLocaleString('es-CO');
-  $('#total').textContent = money(total(o));
-  $('#paidTag').textContent = o.paid ? 'Pagado' : 'No pagado';
-  $('#paidTag').className = 'tag ' + (o.paid ? 'g' : 'w');
-  $('#accept').textContent = saved ? 'Guardar' : 'Aceptar';
+/* ---------- Revisión de pedido ---------- */
+let REVISION = { modo: 'draft', pedidoId: null };
 
-  $('#items').onclick = e => { const b = e.target.closest('[data-rm]'); if (b) { o.lines.splice(+b.dataset.rm, 1); renderDetail(o, saved); } };
-  $('#pay').onclick = () => { o.paid = !o.paid; renderDetail(o, saved); };
-  $('#cancel').onclick = () => {
-    if (!confirm('¿Cancelar este pedido?')) return;
-    if (saved) orders = orders.filter(x => x !== o);
-    draft = null; renderOrders(); go('orders');
+function renderRevision() {
+  const u = getUsuarioActual();
+  const esDraft = REVISION.modo === 'draft';
+  const p = esDraft ? null : PEDIDOS_API.find(x => x.id === REVISION.pedidoId);
+  if (!esDraft && !p) { cargarPedidosAPI(); go('orders'); return; }
+
+  const lineas = esDraft
+    ? (draft?.lines || []).map((l, i) => ({ id: i, cantidad: l.qty, nombre: l.name, opciones: l.opts || [], observacion: l.obs || '', precio_unitario: l.unit, subtotal: l.unit * l.qty, activa: true }))
+    : p.lineas;
+  const activas = lineas.filter(l => l.activa);
+  const total = activas.reduce((acc, l) => acc + l.subtotal, 0);
+  const items = activas.reduce((acc, l) => acc + l.cantidad, 0);
+  const mesa = esDraft ? $('#draftMesa').value : p.mesa_numero;
+  const enviado = !esDraft && p.confirmado;
+  const cancelado = !esDraft && p.estado === 'CANCELADO';
+  const pagado = !esDraft && p.estado === 'PAGADO';
+  const editable = !cancelado && !pagado && (esDraft || !enviado || u?.rol === 'ADMINISTRADOR');
+
+  $('#dh').className = 'dh' + (pagado ? ' paid' : '');
+  $('#dh').innerHTML = `<span>${esDraft ? 'Nuevo pedido' : `Pedido #${p.id}`} · Mesa ${mesa}${esDraft ? '' : ` · ${p.estado}`}</span><button id="dx" aria-label="Cerrar">✕</button>`;
+  $('#dx').onclick = () => go(esDraft ? 'menu' : 'orders');
+
+  $('#items').innerHTML = lineas.length ? lineas.map(l => {
+    const anulada = !l.activa;
+    const detalle = [(l.opciones || []).join(', '), l.observacion].filter(Boolean).map(esc).join(' · ');
+    return `<div class="line" style="${anulada ? 'opacity:.55' : ''}">
+      <div><span style="${anulada ? 'text-decoration:line-through' : ''}">${l.cantidad} × ${esc(l.nombre)}</span>
+        ${detalle ? `<small>${detalle}</small>` : ''}
+        <small>${money(l.precio_unitario)} c/u${anulada && l.motivo_cancelacion ? ` · Cancelado: ${esc(l.motivo_cancelacion)}` : ''}</small></div>
+      <div style="display:flex;align-items:center">${anulada ? '' : money(l.subtotal)}
+        ${editable && !anulada ? `<button data-rm="${l.id}" aria-label="Quitar ${esc(l.nombre)}">✕</button>` : ''}</div>
+    </div>`;
+  }).join('') : '<div class="empty">El pedido está vacío. Vuelve al menú para agregar productos.</div>';
+
+  $('#subLbl').textContent = `Subtotal productos (${items})`;
+  $('#sub').textContent = total.toLocaleString('es-CO');
+  $('#total').textContent = money(total);
+  $('#paidTag').textContent = esDraft ? 'Sin enviar' : (pagado ? 'Pagado' : cancelado ? 'Cancelado' : enviado ? 'Enviado a cocina' : 'Borrador');
+  $('#paidTag').className = 'tag ' + (pagado ? 'g' : 'w');
+  $('#accept').style.display = (esDraft || (!enviado && !cancelado && !pagado)) ? '' : 'none';
+  $('#cancel').style.display = cancelado || pagado ? 'none' : '';
+  $('#cancel').textContent = esDraft ? 'Descartar' : 'Cancelar pedido';
+  $('#revAdd').style.display = cancelado || pagado ? 'none' : '';
+
+  $('#items').onclick = async e => {
+    const b = e.target.closest('[data-rm]');
+    if (!b) return;
+    if (esDraft) {
+      draft.lines.splice(+b.dataset.rm, 1);
+      renderRevision();
+      return;
+    }
+    let motivo = '';
+    if (enviado) {
+      const r = prompt('Motivo de la cancelación del plato:');
+      if (r === null) return;
+      motivo = r.trim();
+    }
+    try {
+      const upd = await api(`/api/pedidos/${p.id}/lineas/${+b.dataset.rm}?motivo=${encodeURIComponent(motivo)}`, { method: 'DELETE' });
+      const i = PEDIDOS_API.findIndex(x => x.id === upd.id);
+      if (i >= 0) PEDIDOS_API[i] = upd;
+      await Promise.all([cargarPedidosAPI(), cargarMesas()]);
+      if (upd.estado === 'CANCELADO') go('orders'); else renderRevision();
+    } catch (err) {
+      alert(err.message);
+    }
   };
-  $('#accept').onclick = () => {
-    if (!o.lines.length) { alert('Agrega al menos un producto.'); return; }
-    if (!saved) { orders.push(o); seq++; draft = null; }
-    renderOrders(); go('orders');
+
+  $('#revAdd').onclick = () => {
+    if (!esDraft) {
+      if (!draft) draft = { t: Date.now(), lines: [], paid: false };
+      $('#draftMesa').value = String(p.mesa_numero);
+      mesaManual = true;
+      actualizarAvisoMesa();
+    }
+    renderMenu();
+    go('menu');
+  };
+
+  $('#cancel').onclick = async () => {
+    if (esDraft) {
+      if (!confirm('¿Descartar este pedido sin enviar?')) return;
+      draft = null;
+      mesaManual = false;
+      renderMenu();
+      go('menu');
+      return;
+    }
+    const motivo = prompt('Motivo de cancelación del pedido (opcional):');
+    if (motivo === null) return;
+    try {
+      await api(`/api/pedidos/${p.id}?motivo=${encodeURIComponent(motivo.trim())}`, { method: 'DELETE' });
+      await Promise.all([cargarPedidosAPI(), cargarMesas()]);
+      go('orders');
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  $('#accept').onclick = async () => {
+    if (esDraft) {
+      if (!activas.length) { alert('Agrega al menos un producto.'); return; }
+      await enviarBorrador();
+      return;
+    }
+    try {
+      await api(`/api/pedidos/${p.id}/confirmar`, { method: 'POST' });
+      await Promise.all([cargarPedidosAPI(), cargarMesas()]);
+      go('orders');
+    } catch (err) {
+      alert(err.message);
+    }
   };
 }
 
@@ -1188,16 +1288,30 @@ async function cargarCuentas() {
 }
 
 function renderCuentas() {
+  const u = getUsuarioActual();
   if (!CUENTAS_API.length) {
     $('#cuentasList').innerHTML = '<div class="empty">No hay cuentas en este filtro.</div>';
     return;
   }
 
   $('#cuentasList').innerHTML = CUENTAS_API.map(c => {
-    const monto = c.total_cobrado ?? c.total ?? 0;
     const esAbierta = c.estado === 'ABIERTA';
+    const esCancelada = c.estado === 'CANCELADA';
+    const monto = c.total_cobrado ?? c.total ?? 0;
+    const sinPagos = !(c.pagos || []).length;
+    const pedidos = (c.pedidos || []).filter(p => p.confirmado || p.estado === 'CANCELADO');
+    const detalle = pedidos.map(p => {
+      const cancelable = esAbierta && sinPagos && p.estado !== 'CANCELADO';
+      return `<div style="margin-top:6px">
+        <small style="color:var(--mut)">Pedido #${p.id} · ${esc(p.mesero?.nombre || '')} · ${p.estado}${p.estado === 'CANCELADO' && p.motivo_cancelacion ? ` · ${esc(p.motivo_cancelacion)}` : ''}</small>
+        ${htmlLineas(p.lineas, cancelable ? p.id : null)}
+      </div>`;
+    }).join('');
+    const pagosHtml = (c.pagos || []).map(pg =>
+      `<div>${pg.metodo}: ${money(pg.monto)}${pg.cambio ? ` · cambio ${money(pg.cambio)}` : ''} <small style="color:var(--mut)">${pg.numero_recibo}</small></div>`
+    ).join('');
     return `
-      <div class="order ${esAbierta ? '' : 'paid'}">
+      <div class="order ${esAbierta ? '' : 'paid'}" style="${esCancelada ? 'opacity:.65;border-left-color:var(--bad)' : ''}">
         <div class="row">
           <b>Cuenta #${c.id} · Mesa ${c.mesa_numero}</b>
           <span>${money(monto)}</span>
@@ -1207,11 +1321,13 @@ function renderCuentas() {
             <span class="tag ${esAbierta ? 'w' : 'g'}">${c.estado}</span>
             ${c.enviada_caja_en ? '<span class="tag">En caja</span>' : ''}
           </span>
-          <small style="color:var(--mut)">${c.pago?.numero_recibo || ''}</small>
+          <small style="color:var(--mut)">${esAbierta && c.pagado ? `Pagado ${money(c.pagado)} · Saldo ${money(c.saldo)}` : ''}</small>
         </div>
+        ${detalle}
+        ${pagosHtml ? `<div style="font-size:13px;margin-top:6px">${pagosHtml}</div>` : ''}
         <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">
-          ${esAbierta ? `<button class="btn ok sm" data-cobrar-cuenta="${c.id}" data-total="${c.total}">Cobrar</button>` : ''}
-          ${!esAbierta ? `<button class="btn ghost sm" data-recibo-cuenta="${c.id}">Ver recibo</button>` : ''}
+          ${esAbierta && c.saldo > 0 ? `<button class="btn ok sm" data-cobrar-cuenta="${c.id}">Cobrar</button>` : ''}
+          ${(c.pagos || []).length ? `<button class="btn ghost sm" data-recibo-cuenta="${c.id}">Ver recibo</button>` : ''}
         </div>
       </div>
     `;
@@ -1221,49 +1337,122 @@ function renderCuentas() {
 $('#cajaEstadoFilter').onchange = () => cargarCuentas();
 $('#btnRefreshCuentas').onclick = () => cargarCuentas();
 
+function abrirModalCobro(cuentaId) {
+  const c = CUENTAS_API.find(x => x.id === cuentaId);
+  if (!c) return;
+  const saldo = c.saldo;
+  $('#amTitle').textContent = `Cobrar Cuenta #${c.id} · Mesa ${c.mesa_numero}`;
+  const pagosHtml = (c.pagos || []).map(pg => `<div>${pg.metodo}: ${money(pg.monto)}${pg.cambio ? ` (cambio ${money(pg.cambio)})` : ''}</div>`).join('');
+  $('#amForm').innerHTML = `
+    <div class="order">
+      <div class="row"><span>Total</span><b>${money(c.total)}</b></div>
+      <div class="row"><span>Pagado</span><b>${money(c.pagado)}</b></div>
+      <div class="row"><span>Saldo</span><b>${money(saldo)}</b></div>
+      ${pagosHtml ? `<div style="font-size:12px;color:var(--mut)">${pagosHtml}</div>` : ''}
+    </div>
+    <div class="field">
+      <label for="pagoMetodo">Método de pago</label>
+      <select id="pagoMetodo">
+        <option value="EFECTIVO">Efectivo</option>
+        <option value="TARJETA">Tarjeta</option>
+        <option value="TRANSFERENCIA">Transferencia</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="pagoValor">Valor recibido (COP)</label>
+      <input id="pagoValor" type="number" min="1" step="1" value="${saldo}" required>
+    </div>
+    <div id="pagoSugerencias" class="row" style="gap:6px;flex-wrap:wrap"></div>
+    <div id="pagoInfo" style="font-size:14px;font-weight:600"></div>
+    <div class="row" style="margin-top:6px">
+      <button type="button" class="btn ghost" id="amCancel" style="flex:1">Cerrar</button>
+      <button type="submit" class="btn ok" id="pagoOk" style="flex:1">Registrar pago</button>
+    </div>
+  `;
+
+  const actualizar = () => {
+    const efectivo = $('#pagoMetodo').value === 'EFECTIVO';
+    const valor = parseInt($('#pagoValor').value, 10) || 0;
+    const info = $('#pagoInfo');
+    let invalido = valor <= 0;
+    if (valor <= 0) {
+      info.style.color = 'var(--bad)';
+      info.textContent = 'Ingresa un valor mayor que cero';
+    } else if (valor >= saldo) {
+      if (!efectivo && valor > saldo) {
+        invalido = true;
+        info.style.color = 'var(--bad)';
+        info.textContent = `Solo el efectivo admite cambio. El máximo es ${money(saldo)}`;
+      } else {
+        info.style.color = 'var(--ok)';
+        info.textContent = efectivo && valor > saldo ? `Cambio a devolver: ${money(valor - saldo)}` : 'Cubre el saldo completo';
+      }
+    } else {
+      info.style.color = 'var(--warn)';
+      info.textContent = `Pago parcial · quedará un saldo de ${money(saldo - valor)}`;
+    }
+    $('#pagoOk').disabled = invalido;
+
+    const redondeos = [1000, 5000, 10000, 50000, 100000].map(b => Math.ceil(saldo / b) * b);
+    const sugeridos = efectivo ? [...new Set([saldo, ...redondeos])].sort((a, b) => a - b).slice(0, 4) : [saldo];
+    $('#pagoSugerencias').innerHTML = sugeridos.map(v =>
+      `<button type="button" class="chip" data-sugerido="${v}">${v === saldo ? 'Exacto ' : ''}${money(v)}</button>`
+    ).join('');
+  };
+
+  $('#pagoMetodo').onchange = actualizar;
+  $('#pagoValor').oninput = actualizar;
+  $('#pagoSugerencias').onclick = e => {
+    const b = e.target.closest('[data-sugerido]');
+    if (!b) return;
+    $('#pagoValor').value = b.dataset.sugerido;
+    actualizar();
+  };
+  $('#amCancel').onclick = () => $('#adminModal').classList.remove('on');
+  $('#amForm').onsubmit = async ev => {
+    ev.preventDefault();
+    try {
+      const rec = await api(`/api/cuentas/${cuentaId}/pagar`, {
+        method: 'POST',
+        body: JSON.stringify({
+          metodo: $('#pagoMetodo').value,
+          valor: parseInt($('#pagoValor').value, 10)
+        })
+      });
+      const ultimo = rec.pagos[rec.pagos.length - 1];
+      await Promise.all([cargarCuentas(), cargarMesas()]);
+      if (rec.saldo > 0) {
+        alert(`Pago parcial registrado: ${money(ultimo.monto)}\nSaldo pendiente: ${money(rec.saldo)}`);
+        abrirModalCobro(cuentaId);
+      } else {
+        $('#adminModal').classList.remove('on');
+        alert(`Cuenta pagada · Recibo ${rec.numero_recibo}${ultimo.cambio ? `\nCambio a devolver: ${money(ultimo.cambio)}` : ''}`);
+      }
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+  actualizar();
+  $('#adminModal').classList.add('on');
+}
+
 $('#cuentasList').onclick = async e => {
   const btnCobrar = e.target.closest('[data-cobrar-cuenta]');
   if (btnCobrar) {
-    const cuentaId = +btnCobrar.dataset.cobrarCuenta;
-    const totalCuenta = +btnCobrar.dataset.total;
-    $('#amTitle').textContent = `Cobrar Cuenta #${cuentaId} (Total: ${money(totalCuenta)})`;
-    $('#amForm').innerHTML = `
-      <div class="field">
-        <label for="pagoMetodo">Método de pago</label>
-        <select id="pagoMetodo">
-          <option value="EFECTIVO">Efectivo</option>
-          <option value="TARJETA">Tarjeta</option>
-          <option value="TRANSFERENCIA">Transferencia</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="pagoValor">Valor recibido (COP)</label>
-        <input id="pagoValor" type="number" min="${totalCuenta}" step="100" value="${totalCuenta}" required>
-      </div>
-      <div class="row" style="margin-top:6px">
-        <button type="button" class="btn ghost" id="amCancel" style="flex:1">Cancelar</button>
-        <button type="submit" class="btn ok" style="flex:1">Registrar pago</button>
-      </div>
-    `;
-    $('#amCancel').onclick = () => $('#adminModal').classList.remove('on');
-    $('#amForm').onsubmit = async ev => {
-      ev.preventDefault();
-      try {
-        const rec = await api(`/api/cuentas/${cuentaId}/pagar`, {
-          method: 'POST',
-          body: JSON.stringify({
-            metodo: $('#pagoMetodo').value,
-            valor: parseInt($('#pagoValor').value, 10)
-          })
-        });
-        $('#adminModal').classList.remove('on');
-        alert(`Pago registrado · Recibo ${rec.numero_recibo} · Cambio: ${money(rec.cambio)}`);
-        await Promise.all([cargarCuentas(), cargarMesas()]);
-      } catch (err) {
-        alert(err.message);
-      }
-    };
-    $('#adminModal').classList.add('on');
+    abrirModalCobro(+btnCobrar.dataset.cobrarCuenta);
+    return;
+  }
+
+  const btnQuitar = e.target.closest('[data-cancelar-linea]');
+  if (btnQuitar) {
+    const motivo = prompt('Motivo de la cancelación del plato:');
+    if (motivo === null) return;
+    try {
+      await api(`/api/pedidos/${+btnQuitar.dataset.pedido}/lineas/${+btnQuitar.dataset.cancelarLinea}?motivo=${encodeURIComponent(motivo.trim())}`, { method: 'DELETE' });
+      await Promise.all([cargarCuentas(), cargarMesas()]);
+    } catch (err) {
+      alert(err.message);
+    }
     return;
   }
 
@@ -1273,9 +1462,9 @@ $('#cuentasList').onclick = async e => {
     try {
       const r = await api(`/api/cuentas/${cuentaId}/recibo`);
       const detalleLineas = (r.lineas || []).map(l => `${l.cantidad}x ${l.nombre} (${money(l.subtotal)})`).join('\n');
+      const pagos = (r.pagos || []).map(pg => `${pg.metodo}: ${money(pg.monto)}${pg.cambio ? ` (cambio ${money(pg.cambio)})` : ''}`).join('\n');
       alert(
-        `Recibo: ${r.numero_recibo}\nMesa: ${r.mesa_numero}\nMétodo: ${r.metodo}\n` +
-        `Total: ${money(r.total)} · Recibido: ${money(r.valor)} · Cambio: ${money(r.cambio)}\n\n${detalleLineas}`
+        `Recibo: ${r.numero_recibo}\nMesa: ${r.mesa_numero}\nTotal: ${money(r.total)} · Pagado: ${money(r.pagado)} · Saldo: ${money(r.saldo)}\n\n${pagos}\n\n${detalleLineas}`
       );
     } catch (err) {
       alert(err.message);
@@ -1284,7 +1473,7 @@ $('#cuentasList').onclick = async e => {
 };
 
 function inicializarFechasReporte() {
-  const hoy = new Date().toISOString().slice(0, 10);
+  const hoy = new Date().toLocaleDateString('en-CA');
   if ($('#repDesde') && !$('#repDesde').value) $('#repDesde').value = hoy;
   if ($('#repHasta') && !$('#repHasta').value) $('#repHasta').value = hoy;
 }
@@ -1297,19 +1486,38 @@ async function cargarReportes() {
   if (desde) params.set('desde', desde);
   if (hasta) params.set('hasta', hasta);
   const qs = params.toString() ? `?${params.toString()}` : '';
+  const qsTop = (qs ? qs + '&' : '?') + 'limite=10';
 
   try {
-    const [ventas, prodData] = await Promise.all([
+    const [ventas, prodData, detalle, canc] = await Promise.all([
       api(`/api/reportes/ventas${qs}`),
-      api(`/api/reportes/productos${qs}&limite=10`)
+      api(`/api/reportes/productos${qsTop}`),
+      api(`/api/reportes/ventas/detalle${qs}`),
+      api(`/api/reportes/cancelaciones${qs}`)
     ]);
 
     const metodosHtml = (ventas.por_metodo || [])
       .map(m => `<div>${m.metodo}: <b>${money(m.total)}</b> (${m.cuentas})</div>`)
       .join('');
     const topHtml = (prodData.productos || [])
-      .map(p => `<div>${p.cantidad}x ${p.producto} — <b>${money(p.total)}</b></div>`)
+      .map(p => `<div>${p.cantidad}x ${esc(p.producto)} — <b>${money(p.total)}</b></div>`)
       .join('');
+
+    const historialHtml = (detalle.pedidos || []).map(p => `
+      <div style="border-top:1px solid var(--line);padding:8px 0">
+        <div class="row"><b>Pedido #${p.pedido_id} · Mesa ${p.mesa_numero}</b><span>${money(p.total)}</span></div>
+        <small style="color:var(--mut)">${esc(p.mesero)} · ${fechaHora(p.pagado_en)} · ${(p.pagos || []).map(pg => `${pg.metodo} ${money(pg.monto)}`).join(' + ')}</small>
+        ${htmlLineas(p.lineas)}
+      </div>`).join('');
+
+    const cancHtml = (canc.pedidos || []).map(p => `
+      <div style="border-top:1px solid var(--line);padding:8px 0">
+        <div class="row"><b>Pedido #${p.pedido_id} · Mesa ${p.mesa_numero}</b><span style="color:var(--bad)">${money(p.total_cancelado)}</span></div>
+        <small style="color:var(--mut)">${esc(p.mesero)}${p.pedido_cancelado ? ` · Pedido cancelado${p.motivo_pedido ? `: ${esc(p.motivo_pedido)}` : ''}` : ' · Platos cancelados'}</small>
+        <div style="font-size:13px;display:grid;gap:3px;margin-top:4px">${p.platos.map(pl =>
+          `<div>${pl.cantidad}× ${esc(pl.nombre)} — ${money(pl.subtotal)}<br><small style="color:var(--mut)">${pl.motivo ? esc(pl.motivo) : 'Sin motivo'} · ${esc(pl.cancelada_por)} · ${fechaHora(pl.cancelada_en)}</small></div>`
+        ).join('')}</div>
+      </div>`).join('');
 
     $('#reportesResumen').innerHTML = `
       <div class="order paid">
@@ -1324,9 +1532,18 @@ async function cargarReportes() {
         <b>Top productos vendidos</b>
         <div style="font-size:13px;display:grid;gap:4px">${topHtml || 'Sin productos'}</div>
       </div>
+      <div class="order">
+        <div class="row"><b>Historial de ventas por pedido</b><span>${money(detalle.total)}</span></div>
+        ${historialHtml || '<small style="color:var(--mut)">Sin ventas en el rango</small>'}
+      </div>
+      <div class="order" style="border-left-color:var(--bad)">
+        <div class="row"><b>Cancelaciones</b><span style="color:var(--bad)">${money(canc.total_cancelado)}</span></div>
+        <small style="color:var(--mut)">${canc.platos_cancelados} plato(s) cancelado(s)</small>
+        ${cancHtml || '<small style="color:var(--mut)">Sin cancelaciones en el rango</small>'}
+      </div>
     `;
   } catch (e) {
-    $('#reportesResumen').innerHTML = `<div class="empty" style="color:var(--bad)">Error: ${e.message}</div>`;
+    $('#reportesResumen').innerHTML = `<div class="empty" style="color:var(--bad)">Error: ${esc(e.message)}</div>`;
   }
 }
 
@@ -1335,35 +1552,54 @@ $('#btnRunReportes').onclick = () => cargarReportes();
 /* ---------- Navegación inferior ---------- */
 $$('nav button[data-go]').forEach(b => b.onclick = () => {
   const t = b.dataset.go;
-  if (t === 'orders') { renderOrders(); go('orders'); }
-  else if (t === 'menu') { if (!draft) draft = { id: seq, t: Date.now(), lines: [], paid: false }; renderMenu(); go('menu'); }
+  if (t === 'orders') { cargarPedidosAPI(); go('orders'); }
+  else if (t === 'menu') { if (!draft) draft = { t: Date.now(), lines: [], paid: false }; renderMenu(); go('menu'); }
   else if (t === 'users') { cargarUsuarios(); go('users'); }
   else if (t === 'sales') { cargarCuentas(); go('sales'); }
   else if (t === 'reports') { cargarReportes(); go('reports'); }
-  else alert('Esta sección se conectará en el siguiente paso.');
+  else if (t === 'kds') { cargarComandas(); go('kds'); }
 });
 
 /* ---------- MESAS, PEDIDOS REALES, KDS Y SSE ---------- */
 let MESAS = [];
+let mesaManual = false;
 let PEDIDOS_API = [];
 let COMANDAS_API = [];
 let kdsEstadoFiltro = '';
 let sseSource = null;
+
+function actualizarAvisoMesa() {
+  const aviso = $('#mesaAviso');
+  const sel = $('#draftMesa');
+  if (!aviso || !sel) return;
+  const m = MESAS.find(x => String(x.numero) === sel.value);
+  if (m && m.ocupada) {
+    aviso.style.display = '';
+    aviso.textContent = `Mesa ${m.numero} OCUPADA · cuenta abierta ${money(m.total_actual)} · lo que agregues se suma a esa cuenta`;
+  } else {
+    aviso.style.display = 'none';
+  }
+}
 
 async function cargarMesas() {
   try {
     MESAS = await api('/api/mesas');
     const selDraft = $('#draftMesa');
     if (selDraft) {
+      const previa = selDraft.value;
       selDraft.innerHTML = MESAS.map(m =>
-        `<option value="${m.numero}">Mesa ${m.numero}${m.cuenta_abierta ? ` (${money(m.total_actual)})` : ''}</option>`
+        `<option value="${m.numero}" ${m.ocupada ? 'style="color:#c0392b;font-weight:700"' : ''}>${m.ocupada ? '🔴 ' : ''}Mesa ${m.numero}${m.ocupada ? ` · OCUPADA (${money(m.total_actual)})` : ' · libre'}</option>`
       ).join('');
+      const conservar = previa && MESAS.some(m => String(m.numero) === previa);
+      const libre = MESAS.find(m => !m.ocupada) || MESAS[0];
+      selDraft.value = (mesaManual && conservar) ? previa : String(libre ? libre.numero : '');
+      actualizarAvisoMesa();
     }
     const selFilter = $('#orderMesaFilter');
     if (selFilter) {
       const actual = selFilter.value;
       selFilter.innerHTML = '<option value="">Todas las mesas</option>' + MESAS.map(m =>
-        `<option value="${m.numero}">Mesa ${m.numero}</option>`
+        `<option value="${m.numero}">Mesa ${m.numero}${m.ocupada ? ' · ocupada' : ''}</option>`
       ).join('');
       selFilter.value = actual;
     }
@@ -1371,6 +1607,11 @@ async function cargarMesas() {
     console.warn('No se pudieron cargar mesas:', e.message);
   }
 }
+
+$('#draftMesa').onchange = () => {
+  mesaManual = true;
+  actualizarAvisoMesa();
+};
 
 async function cargarPedidosAPI() {
   const u = getUsuarioActual();
@@ -1389,7 +1630,6 @@ function renderPedidosAPI() {
   const u = getUsuarioActual();
   if (!u || !['MESERO', 'ADMINISTRADOR'].includes(u.rol)) {
     $('#orderList').innerHTML = '<div class="empty">Usa el Tablero KDS para ver y gestionar comandas.</div>';
-    
     return;
   }
 
@@ -1416,9 +1656,8 @@ function renderPedidosAPI() {
   $('#orderList').innerHTML = lista.length ? lista.map(p => {
     const esPagado = p.estado === 'PAGADO';
     const esCancelado = p.estado === 'CANCELADO';
-    const itemsCount = (p.lineas || []).reduce((s, l) => s + l.cantidad, 0);
+    const itemsCount = (p.lineas || []).filter(l => l.activa).reduce((acc, l) => acc + l.cantidad, 0);
     return `
-    
       <div class="order ${esPagado ? 'paid' : ''}" style="${esCancelado ? 'opacity:.65;border-left-color:var(--bad)' : ''}">
         <div class="row">
           <b>Pedido #${p.id} · Mesa ${p.mesa_numero}</b>
@@ -1429,31 +1668,15 @@ function renderPedidosAPI() {
             <span class="tag">${p.confirmado ? 'Confirmado' : 'Borrador'}</span>
             <span class="tag ${esPagado ? 'g' : 'w'}">${p.estado}</span>
           </span>
-          <small style="color:var(--mut)">${itemsCount} ítem(s) · ${p.mesero?.nombre || ''}</small>
+          <small style="color:var(--mut)">${itemsCount} ítem(s) · ${esc(p.mesero?.nombre || '')}</small>
         </div>
+        ${esCancelado && p.motivo_cancelacion ? `<small style="color:var(--bad)">Motivo: ${esc(p.motivo_cancelacion)}</small>` : ''}
+        ${htmlLineas(p.lineas)}
         <div class="row" style="margin-top:4px;gap:6px;flex-wrap:wrap">
-          ${!p.confirmado && !esCancelado
-            ? `<button class="btn ok sm" data-confirmar-pedido="${p.id}">Enviar a cocina</button>`
-            : ''
-          }
-          ${p.confirmado && !esPagado && !esCancelado
-            ? `<button class="btn ghost sm" data-enviar-caja="${p.cuenta_id}" data-mesa="${p.mesa_numero}">Enviar a caja</button>`
-            : ''
-          }
-          ${!esPagado && !esCancelado
-            ? `<button class="btn bad sm" data-cancelar-pedido="${p.id}">Cancelar</button>`
-            : ''
-          }
-        </div>
-        <div class="row" style="margin-top:4px;gap:6px;flex-wrap:wrap">
-          ${!p.confirmado && !esCancelado
-            ? `<button class="btn ok sm" data-confirmar-pedido="${p.id}">Enviar a cocina</button>`
-            : ''
-          }
-          ${!esPagado && !esCancelado
-            ? `<button class="btn bad sm" data-cancelar-pedido="${p.id}">Cancelar</button>`
-            : ''
-          }
+          ${!esCancelado ? `<button class="btn ghost sm" data-revisar-pedido="${p.id}">Revisar</button>` : ''}
+          ${!p.confirmado && !esCancelado ? `<button class="btn ok sm" data-confirmar-pedido="${p.id}">Enviar a cocina</button>` : ''}
+          ${p.confirmado && !esPagado && !esCancelado ? `<button class="btn ghost sm" data-enviar-caja="${p.cuenta_id}" data-mesa="${p.mesa_numero}">Enviar a caja</button>` : ''}
+          ${!esPagado && !esCancelado ? `<button class="btn bad sm" data-cancelar-pedido="${p.id}">Cancelar</button>` : ''}
         </div>
       </div>
     `;
@@ -1463,6 +1686,13 @@ function renderPedidosAPI() {
 $('#orderMesaFilter').onchange = () => cargarPedidosAPI();
 
 $('#orderList').onclick = async e => {
+  const btnRev = e.target.closest('[data-revisar-pedido]');
+  if (btnRev) {
+    REVISION = { modo: 'pedido', pedidoId: +btnRev.dataset.revisarPedido };
+    renderRevision();
+    go('detail');
+    return;
+  }
   const btnCaja = e.target.closest('[data-enviar-caja]');
 if (btnCaja) {
   const cuentaId = +btnCaja.dataset.enviarCaja;
@@ -1500,13 +1730,13 @@ if (btnCaja) {
   }
 };
 
-$('#toOrder').onclick = async () => {
+async function enviarBorrador() {
   if (!draft || !draft.lines.length) {
     alert('Agrega al menos un producto.');
     return;
   }
   const mesaNumero = +($('#draftMesa')?.value || 1);
-  const lineasPayload = draft.lines.map(l => l.libre
+  const lineasPayload = draft.lines.map(l => l.producto_id == null
     ? {
         nombre: l.name,
         precio_unitario: l.unit,
@@ -1523,17 +1753,20 @@ $('#toOrder').onclick = async () => {
   );
 
   try {
-    await api('/api/pedidos', {
+    const creado = await api('/api/pedidos', {
       method: 'POST',
       body: JSON.stringify({ mesa_numero: mesaNumero, lineas: lineasPayload })
     });
+    await api(`/api/pedidos/${creado.id}/confirmar`, { method: 'POST' });
     draft = null;
+    mesaManual = false;
+    renderMenu();
     await Promise.all([cargarPedidosAPI(), cargarMesas()]);
     go('orders');
   } catch (err) {
     alert(err.message);
   }
-};
+}
 
 async function cargarComandas() {
   const u = getUsuarioActual();
@@ -1566,12 +1799,12 @@ function renderComandas() {
     if (['PATINADOR', 'ADMINISTRADOR'].includes(u?.rol) && c.estado === 'LISTO') {
       accionHtml += `<button class="btn ok sm" data-kds-entregar="${c.id}">Entregar a mesa</button>`;
     }
-    if (['ENCARGADO_AREA', 'ADMINISTRADOR'].includes(u?.rol)) {
-  accionHtml += `
-    <button class="btn ghost sm" data-kds-imprimir="${c.id}">Reimprimir</button>
-    <button class="btn ghost sm" data-kds-ticket="${c.id}">Ticket</button>
-  `;
-}
+    if (['ENCARGADO_AREA', 'ADMINISTRADOR'].includes(u?.rol) && c.estado !== 'CANCELADA') {
+      accionHtml += `
+        <button class="btn ghost sm" data-kds-imprimir="${c.id}">Reimprimir</button>
+        <button class="btn ghost sm" data-kds-ticket="${c.id}">Ticket</button>
+      `;
+    }
 
     return `
       <div class="order">
@@ -1580,17 +1813,23 @@ function renderComandas() {
           <span class="tag">${AREAS_LABEL[c.area] || c.area}</span>
         </div>
         <div class="row">
-          <span class="tag w">${c.estado}</span>
+          ${c.estado === 'CANCELADA'
+            ? '<span class="tag" style="background:#f6d0d0;color:var(--bad)">CANCELADA</span>'
+            : `<span class="tag w">${c.estado}</span>`}
           <small style="color:var(--mut)">Pedido #${c.pedido_id}</small>
         </div>
         <div style="font-size:13px;display:grid;gap:4px;margin-top:4px">
-          ${(c.lineas || []).map(l => `
+          ${(c.lineas || []).map(l => {
+            const anulada = l.activa === false;
+            return `
             <div>
-              <b>${l.cantidad}x ${l.nombre}</b>
-              ${l.opciones?.length ? `<small style="color:var(--mut);display:block">Opción: ${l.opciones.join(', ')}</small>` : ''}
-              ${l.observacion ? `<small style="color:var(--warn);display:block">Obs: ${l.observacion}</small>` : ''}
+              <b style="${anulada ? 'text-decoration:line-through;opacity:.6' : ''}">${l.cantidad}x ${esc(l.nombre)}</b>
+              ${anulada ? `<small style="color:var(--bad);display:block"><b>CANCELADO</b>${l.motivo_cancelacion ? ` · ${esc(l.motivo_cancelacion)}` : ''}</small>` : ''}
+              ${l.opciones?.length ? `<small style="color:var(--mut);display:block;${anulada ? 'text-decoration:line-through' : ''}">Opción: ${esc(l.opciones.join(', '))}</small>` : ''}
+              ${l.observacion ? `<small style="color:var(--warn);display:block;${anulada ? 'text-decoration:line-through' : ''}">Obs: ${esc(l.observacion)}</small>` : ''}
             </div>
-          `).join('')}
+          `;
+          }).join('')}
         </div>
         ${accionHtml ? `<div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">${accionHtml}</div>` : ''}
       </div>
@@ -1693,8 +1932,9 @@ async function conectarSSE() {
       cargarMesas();
       cargarPedidosAPI();
       cargarComandas();
+      cargarCuentas();
     };
-    ['pedido_creado', 'pedido_confirmado', 'pedido_cancelado', 'comanda_creada', 'comanda_estado', 'comanda_entregada', 'cuenta_enviada_caja', 'cuenta_pagada', 'mesa_actualizada']
+    ['pedido_creado', 'pedido_confirmado', 'pedido_cancelado', 'linea_cancelada', 'comanda_creada', 'comanda_estado', 'comanda_entregada', 'cuenta_enviada_caja', 'pago_parcial', 'cuenta_pagada', 'cuenta_cancelada', 'mesa_actualizada']
       .forEach(ev => es.addEventListener(ev, refrescarTodo));
   } catch (e) {
     console.warn('SSE no iniciado:', e.message);
@@ -1799,4 +2039,3 @@ if (btnLogout) {
   }
 })();
 
-setInterval(() => { if ($('#v-orders').classList.contains('on')) renderOrders(); }, 60000);

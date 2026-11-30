@@ -24,7 +24,8 @@ def generar_ticket(comanda: Comanda) -> str:
         f"Recibida: {recibida}",
         "-" * 42,
     ]
-    for linea in comanda.lineas:
+    activas = [linea for linea in comanda.lineas if linea.activa]
+    for linea in activas:
         lineas.append(f"{linea.cantidad} x {linea.nombre}")
         for opcion in linea.opciones:
             lineas.append(f"   Opción: {opcion}")
@@ -33,7 +34,7 @@ def generar_ticket(comanda: Comanda) -> str:
     lineas.extend(
         [
             "-" * 42,
-            f"Total ítems: {sum(linea.cantidad for linea in comanda.lineas)}",
+            f"Total ítems: {sum(linea.cantidad for linea in activas)}",
             "=" * 42,
             "",
         ]

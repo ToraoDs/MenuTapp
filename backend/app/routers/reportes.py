@@ -10,6 +10,7 @@ from ..config import settings
 from ..database import get_db
 from ..models import (
     AreaPreparacion,
+    Comanda,
     Cuenta,
     EstadoCuenta,
     LineaPedido,
@@ -19,7 +20,14 @@ from ..models import (
     Rol,
 )
 from ..schemas import (
+    CancelacionPedidoOut,
+    LineaReporteOut,
+    PagoReporteOut,
+    PlatoCanceladoOut,
     ProductoVendidoOut,
+    ReporteCancelacionesOut,
+    ReporteVentasDetalleOut,
+    VentaPedidoOut,
     ReporteProductosOut,
     ReporteVentasOut,
     VentaAreaOut,
@@ -74,7 +82,7 @@ def _cuentas_pagadas(
             Cuenta.cerrada_en < fin,
         )
         .options(
-            selectinload(Cuenta.pago),
+            selectinload(Cuenta.pagos),
             selectinload(Cuenta.pedidos).selectinload(Pedido.lineas),
         )
     )
@@ -100,6 +108,7 @@ def _productos(
             Cuenta.cerrada_en >= inicio,
             Cuenta.cerrada_en < fin,
             Pedido.cancelado_en.is_(None),
+            LineaPedido.cancelada_en.is_(None),
         )
         .group_by(LineaPedido.producto_id, LineaPedido.nombre)
         .order_by(total.desc())
@@ -152,10 +161,11 @@ def ventas(
             if cuenta.total_cobrado is not None
             else cuenta.total
         )
-        if cuenta.pago is not None:
-            datos = por_metodo_datos[cuenta.pago.metodo]
-            datos["total"] += total
-            datos["cuentas"] += 1
+        if cuenta.pagos:
+            for pago in cuenta.pagos:
+                datos = por_metodo_datos[pago.metodo]
+                datos["total"] += pago.monto or pago.valor
+                datos["cuentas"] += 1
         if cuenta.cerrada_en is not None:
             fecha_local = (
                 cuenta.cerrada_en.replace(tzinfo=timezone.utc)
@@ -179,6 +189,7 @@ def ventas(
             Cuenta.cerrada_en >= inicio,
             Cuenta.cerrada_en < fin,
             Pedido.cancelado_en.is_(None),
+            LineaPedido.cancelada_en.is_(None),
         )
         .group_by(LineaPedido.area)
     )
@@ -239,4 +250,149 @@ def productos(
         hasta=hasta_local.isoformat(),
         zona_horaria=settings.app_timezone,
         productos=_productos(db, inicio, fin, limite),
+    )
+
+
+@router.get(
+    "/ventas/detalle",
+    response_model=ReporteVentasDetalleOut,
+    dependencies=[Depends(roles_reportes)],
+)
+def ventas_detalle(
+    desde: date | None = None,
+    hasta: date | None = None,
+    db: Session = Depends(get_db),
+):
+    inicio, fin, desde_local, hasta_local = _rango(desde, hasta)
+    query = (
+        select(Pedido)
+        .join(Cuenta, Pedido.cuenta_id == Cuenta.id)
+        .where(
+            Cuenta.estado == EstadoCuenta.PAGADA,
+            Cuenta.cerrada_en >= inicio,
+            Cuenta.cerrada_en < fin,
+            Pedido.cancelado_en.is_(None),
+        )
+        .options(
+            selectinload(Pedido.lineas),
+            selectinload(Pedido.mesero),
+            selectinload(Pedido.cuenta).selectinload(Cuenta.mesa),
+            selectinload(Pedido.cuenta).selectinload(Cuenta.pagos),
+        )
+        .order_by(Cuenta.cerrada_en.desc(), Pedido.id.desc())
+    )
+    pedidos = db.scalars(query).unique().all()
+    filas = [
+        VentaPedidoOut(
+            pedido_id=pedido.id,
+            cuenta_id=pedido.cuenta_id,
+            mesa_numero=pedido.mesa_numero,
+            mesero=pedido.mesero.nombre,
+            creado_en=pedido.creado_en,
+            pagado_en=pedido.cuenta.cerrada_en,
+            total=pedido.total,
+            lineas=[
+                LineaReporteOut(
+                    nombre=linea.nombre,
+                    cantidad=linea.cantidad,
+                    precio_unitario=linea.precio_unitario,
+                    subtotal=linea.subtotal,
+                    opciones=linea.opciones,
+                    observacion=linea.observacion,
+                )
+                for linea in pedido.lineas
+                if linea.activa
+            ],
+            pagos=[
+                PagoReporteOut(
+                    metodo=pago.metodo,
+                    monto=pago.monto,
+                    valor=pago.valor,
+                    cambio=pago.cambio,
+                    numero_recibo=pago.numero_recibo,
+                )
+                for pago in pedido.cuenta.pagos
+            ],
+        )
+        for pedido in pedidos
+    ]
+    return ReporteVentasDetalleOut(
+        desde=desde_local.isoformat(),
+        hasta=hasta_local.isoformat(),
+        zona_horaria=settings.app_timezone,
+        total=sum(fila.total for fila in filas),
+        pedidos=filas,
+    )
+
+
+@router.get(
+    "/cancelaciones",
+    response_model=ReporteCancelacionesOut,
+    dependencies=[Depends(roles_reportes)],
+)
+def cancelaciones(
+    desde: date | None = None,
+    hasta: date | None = None,
+    db: Session = Depends(get_db),
+):
+    inicio, fin, desde_local, hasta_local = _rango(desde, hasta)
+    query = (
+        select(LineaPedido)
+        .join(Pedido, LineaPedido.pedido_id == Pedido.id)
+        .where(
+            LineaPedido.cancelada_en.is_not(None),
+            LineaPedido.cancelada_en >= inicio,
+            LineaPedido.cancelada_en < fin,
+            Pedido.id.in_(select(Comanda.pedido_id)),
+        )
+        .options(
+            selectinload(LineaPedido.cancelada_por),
+            selectinload(LineaPedido.pedido).selectinload(Pedido.mesero),
+            selectinload(LineaPedido.pedido)
+            .selectinload(Pedido.cuenta)
+            .selectinload(Cuenta.mesa),
+        )
+        .order_by(LineaPedido.cancelada_en.desc(), LineaPedido.id.desc())
+    )
+    lineas = db.scalars(query).unique().all()
+
+    por_pedido: dict[int, CancelacionPedidoOut] = {}
+    for linea in lineas:
+        pedido = linea.pedido
+        grupo = por_pedido.get(pedido.id)
+        if grupo is None:
+            grupo = CancelacionPedidoOut(
+                pedido_id=pedido.id,
+                cuenta_id=pedido.cuenta_id,
+                mesa_numero=pedido.mesa_numero,
+                mesero=pedido.mesero.nombre,
+                pedido_cancelado=pedido.cancelado_en is not None,
+                motivo_pedido=pedido.motivo_cancelacion,
+                total_cancelado=0,
+                platos=[],
+            )
+            por_pedido[pedido.id] = grupo
+        grupo.platos.append(
+            PlatoCanceladoOut(
+                linea_id=linea.id,
+                nombre=linea.nombre,
+                cantidad=linea.cantidad,
+                subtotal=linea.subtotal,
+                motivo=linea.motivo_cancelacion,
+                cancelada_en=linea.cancelada_en,
+                cancelada_por=linea.cancelada_por.nombre
+                if linea.cancelada_por
+                else "",
+            )
+        )
+        grupo.total_cancelado += linea.subtotal
+
+    pedidos = list(por_pedido.values())
+    return ReporteCancelacionesOut(
+        desde=desde_local.isoformat(),
+        hasta=hasta_local.isoformat(),
+        zona_horaria=settings.app_timezone,
+        total_cancelado=sum(grupo.total_cancelado for grupo in pedidos),
+        platos_cancelados=sum(len(grupo.platos) for grupo in pedidos),
+        pedidos=pedidos,
     )

@@ -28,6 +28,7 @@ from ..security import requiere_roles
 from ..services import (
     DomainError,
     cambiar_estado_comanda,
+    cancelar_linea,
     cancelar_pedido,
     confirmar_pedido,
     crear_pedido,
@@ -39,6 +40,7 @@ router = APIRouter(prefix="/api", tags=["pedidos"])
 logger = logging.getLogger(__name__)
 
 roles_pedido = requiere_roles(Rol.MESERO, Rol.ADMINISTRADOR)
+roles_cancelar_linea = requiere_roles(Rol.MESERO, Rol.CAJERA, Rol.ADMINISTRADOR)
 roles_comanda = requiere_roles(Rol.ENCARGADO_AREA, Rol.PATINADOR, Rol.ADMINISTRADOR)
 roles_estado = requiere_roles(Rol.ENCARGADO_AREA, Rol.ADMINISTRADOR)
 roles_entrega = requiere_roles(Rol.PATINADOR, Rol.MESERO, Rol.ADMINISTRADOR)
@@ -198,6 +200,32 @@ def cancelar(
         )
     cancelar_pedido(db, pedido, usuario, motivo)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/pedidos/{pedido_id}/lineas/{linea_id}", response_model=PedidoOut)
+def cancelar_plato(
+    pedido_id: int,
+    linea_id: int,
+    motivo: str = Query(default=""),
+    db: Session = Depends(get_db),
+    usuario: Usuario = Depends(roles_cancelar_linea),
+):
+    pedido = _cargar_pedido(db, pedido_id)
+    linea = next((item for item in pedido.lineas if item.id == linea_id), None)
+    if linea is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Línea no encontrada")
+    if usuario.rol == Rol.MESERO:
+        _validar_propietario(pedido, usuario)
+        if pedido.confirmado:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "El pedido ya fue enviado; solo caja o administración pueden quitar platos",
+            )
+    try:
+        cancelar_linea(db, linea, usuario, motivo)
+    except DomainError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
+    return _cargar_pedido(db, pedido_id)
 
 
 @router.get("/comandas", response_model=list[ComandaOut])

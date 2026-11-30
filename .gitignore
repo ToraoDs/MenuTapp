@@ -1,5 +1,4 @@
 documentos/
-
 .env
 .env.*
 __pycache__/
@@ -9,3 +8,4 @@ venv/
 .venv/
 *.sqlite3
 *.db
+
