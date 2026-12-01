@@ -1,31 +1,39 @@
 **Restaurante — Varcino: Parrilla y Sopas**  
-Sistema de punto de venta para el restaurante **Varcino: Parrilla y Sopas**. Permite tomar pedidos por mesa, enviarlos como comandas a cada área de preparación, seguir su estado en tiempo real, confirmar la entrega y cobrar en caja con generación de recibo.  
-Proyecto final de **Programación Avanzada** — Universidad Distrital Francisco José de Caldas.  
-**Tecnologías**  
+   
+ Sistema de punto de venta para el restaurante **Varcino: Parrilla y Sopas**. Permite tomar pedidos por mesa, enviarlos como comandas a cada área de preparación, seguir su estado en tiempo real, confirmar la entrega y cobrar en caja con generación de recibo.  
+   
+ Proyecto final de **Programación Avanzada** — Universidad Distrital Francisco José de Caldas.  
+   
+ **Tecnologías**  
 - Python 3.14  
 - FastAPI  
 - SQLAlchemy 2  
 - SQLite + Alembic  
 - JWT con PyJWT  
-**Requisitos**  
+ **Requisitos**  
 - Python 3.11 o superior  
 - pip  
-**Instalación y ejecución**  
+ **Instalación y ejecución**  
 ```  
-cd backend  
- python3 -m venv .venv  
- ./.venv/bin/pip install -r requirements.txt  
- ./.venv/bin/alembic upgrade head  
- ./.venv/bin/python -m uvicorn app.main:app --reload  
+cd backend    
+  python3 -m venv .venv    
+  ./.venv/bin/pip install -r requirements.txt    
+  ./.venv/bin/alembic upgrade head    
+  ./.venv/bin/python -m uvicorn app.main:app --reload    
+      
    
 ```  
 La aplicación queda disponible en `http://127.0.0.1:8000` y la documentación interactiva en `http://127.0.0.1:8000/docs`.  
-Al iniciar se crean las tablas si no existen, se aplican los datos iniciales y se completan las mesas hasta `MESAS_TOTAL` (46 por defecto). Para una base nueva también se puede usar `AUTO_CREATE_DB=true` sin ejecutar Alembic.  
-**Variables de entorno**  
-Copiar `backend/.env.example` a `backend/.env` y ajustar los valores. Las variables principales son:  
+   
+ Al iniciar se crean las tablas si no existen, se aplican los datos iniciales y se completan las mesas hasta `MESAS_TOTAL` (46 por defecto). Para una base nueva también se puede usar `AUTO_CREATE_DB=true` sin ejecutar Alembic.  
+   
+ **Variables de entorno**  
+   
+ Copiar `backend/.env.example` a `backend/.env` y ajustar los valores. Las variables principales son:  
   
 |  |  |  |  
 | - | - | - |  
+|   |    |    |  
 | **Variable** |  **Valor por defecto** |  **Descripción** |  
 | `DATABASE_URL` |  `sqlite:///backend/pdv.db` |  Conexión a la base de datos |  
 | `SECRET_KEY` |  Clave de desarrollo |  Clave para firmar los tokens JWT |  
@@ -43,10 +51,13 @@ Copiar `backend/.env.example` a `backend/.env` y ajustar los valores. Las variab
 | `FRONTEND_DIR` |  `frontend/` |  Carpeta del frontend estático |  
   
    
-**Usuarios de demostración**  
+   
+   
+ **Usuarios de demostración**  
   
 |  |  |  |  
 | - | - | - |  
+|   |    |    |  
 | **Usuario** |  **Contraseña** |  **Rol** |  
 | `admin` |  `admin123` |  Administrador |  
 | `mesero1` |  `mesero123` |  Mesero |  
@@ -58,48 +69,59 @@ Copiar `backend/.env.example` a `backend/.env` y ajustar los valores. Las variab
 | `patinador` |  `patinador123` |  Patinador |  
   
    
-**Flujo de uso**  
+   
+   
+ **Flujo de uso**  
 1. El mesero inicia sesión, arma el pedido y lo revisa antes de enviarlo. Las mesas ocupadas se muestran marcadas y siguen seleccionables (el pedido se agrega a la cuenta abierta de esa mesa); la mesa libre más cercana queda preseleccionada.  
 2. Al confirmar el pedido, el sistema genera una comanda por área: parrilla, sopas y entradas, o bebidas. Cada comanda se imprime en un archivo de texto y recibe un número consecutivo dentro de su área que se reinicia cada día.  
 3. Cada encargado marca su comanda como `EN_PREPARACION` y luego `LISTO`; el patinador la marca como `ENTREGADO`. Los tableros ordenan las comandas de la más antigua a la más reciente y las identifican como `Mesa · Cuenta · Pedido · Comanda`. El patinador ve `LISTO` (por entregar) y `ENTREGADO`.  
 4. El mesero envía la cuenta a caja cuando el pedido está confirmado.  
 5. La cajera consulta la cuenta y registra uno o varios pagos (parciales y con distintos medios). En efectivo indica lo recibido y el sistema calcula el cambio; la cuenta cierra cuando el saldo llega a 0 y se obtiene el recibo. Al cerrar la cuenta se abre la factura, que puede imprimir o descargar. Mientras la cuenta no tenga pagos, la cajera también puede cancelar platos o el pedido completo y ajustar cantidades.  
 6. Administrador y cajera consultan reportes de ventas por fecha, método de pago, área y producto, el historial de ventas pedido por pedido y las cancelaciones con su motivo.  
-**Roles y áreas**  
+ **Roles y áreas**  
 - **Roles:** `MESERO`, `CAJERA`, `ADMINISTRADOR`, `ENCARGADO_AREA`, `PATINADOR`.  
 - **Áreas:** `PARRILLA`, `SOPAS_ENTRADAS`, `BEBIDAS`.  
-Asignación de categorías del menú:  
+   
+ Asignación de categorías del menú:  
   
 |  |  |  
 | - | - |  
+|   |    |  
 | **Área** |  **Categorías** |  
 | `SOPAS_ENTRADAS` |  Entradas, Sopas, Ensaladas |  
 | `PARRILLA` |  Cortes finos, Frijolada, Especialidades, Adiciones |  
 | `BEBIDAS` |  Bebidas, Cervezas, Helados |  
   
    
-**Autenticación**  
-Todas las rutas de la API, excepto `POST /api/auth/login` y `GET /api/health`, requieren un token JWT en la cabecera:  
+   
+   
+ **Autenticación**  
+   
+ Todas las rutas de la API, excepto `POST /api/auth/login` y `GET /api/health`, requieren un token JWT en la cabecera:  
 ```  
-Authorization: Bearer <access_token>  
+Authorization: Bearer <access_token>    
+      
    
 ```  
 **Ejemplo**  
 ```  
-curl -X POST http://127.0.0.1:8000/api/auth/login \  
-   -H "Content-Type: application/json" \  
-   -d '{"usuario": "admin", "contrasena": "admin123"}'  
+curl -X POST http://127.0.0.1:8000/api/auth/login \    
+    -H "Content-Type: application/json" \    
+    -d '{"usuario": "admin", "contrasena": "admin123"}'    
+      
    
 ```  
 Para SSE se solicita un token corto con `POST /api/auth/eventos-token` y se usa como query parameter:  
 ```  
-curl -N "http://127.0.0.1:8000/api/eventos?token=<sse_token>"  
+curl -N "http://127.0.0.1:8000/api/eventos?token=<sse_token>"    
+      
    
 ```  
 **Endpoints**  
   
 |  |  |  |  |  
 | - | - | - | - |  
+|   |    |    |    |  
 | **Método** |  **Ruta** |  **Roles** |  **Descripción** |  
 | `GET` |  `/api/health` |  Público |  Estado del servicio y la base |  
 | `POST` |  `/api/auth/login` |  Público |  Iniciar sesión |  
@@ -158,7 +180,9 @@ curl -N "http://127.0.0.1:8000/api/eventos?token=<sse_token>"
 | `GET` |  `/api/reportes/cancelaciones` |  Cajera, Administrador |  Platos y pedidos cancelados con motivo y responsable |  
   
    
-**Reglas de negocio**  
+   
+   
+ **Reglas de negocio**  
 - Todo pedido requiere una mesa y un mesero.  
 - Solo puede existir una cuenta abierta por mesa. Un pedido nuevo sobre una mesa ocupada se agrega a esa cuenta.  
 - Los precios y las opciones se calculan y validan en el servidor.  
@@ -178,36 +202,35 @@ curl -N "http://127.0.0.1:8000/api/eventos?token=<sse_token>"
 - Cancelar platos: el mesero solo en borradores propios; la cajera y el administrador también en pedidos enviados. Las cancelaciones de pedidos enviados aparecen en el reporte de cancelaciones.  
 - Los productos, categorías, grupos y opciones se desactivan lógicamente para no romper pedidos históricos.  
 - El reporte de ventas usa cuentas pagadas y fechas en la zona horaria configurada.  
-**Estructura del proyecto**  
+ **Estructura del proyecto**  
 ```  
-backend/  
-   app/  
-     main.py              # Aplicación FastAPI, CORS, errores y arranque  
-     config.py            # Variables de entorno  
-     database.py          # Conexión, WAL y sesión de SQLAlchemy  
-     logging_config.py    # Configuración de logs  
-     models.py            # Modelos y enums en español  
-     schemas.py           # Esquemas Pydantic  
-     security.py          # Hash, JWT, tokens SSE y permisos  
-     events.py            # Bus SSE en memoria  
-     impresion.py         # Comandas, ajustes y facturas simuladas en archivos  
-     services.py          # Reglas de negocio  
-     seed.py              # Datos iniciales  
-     routers/  
-       auth.py            # Login, usuario actual y token SSE  
-       usuarios.py        # Administración de usuarios  
-       menu.py            # Menú, mesas y CRUD administrativo  
-       pedidos.py         # Pedidos y comandas  
-       cuentas.py         # Caja, pagos y recibos  
-       reportes.py        # Ventas, productos, historial por pedido y cancelaciones  
-       eventos.py         # Endpoint SSE  
-   alembic/               # Migraciones  
-   pdv.db                 # Base de datos SQLite  
-   impresiones/           # Comandas, ajustes y facturas simuladas  
-   logs/                  # Logs  
- frontend/                # Interfaz web conectada a la API (index.html, app.js, styles.css)  
- documentos/              # Documento del proyecto y diagramas  
+backend/    
+    app/    
+      main.py              # Aplicación FastAPI, CORS, errores y arranque    
+      config.py            # Variables de entorno    
+      database.py          # Conexión, WAL y sesión de SQLAlchemy    
+      logging_config.py    # Configuración de logs    
+      models.py            # Modelos y enums en español    
+      schemas.py           # Esquemas Pydantic    
+      security.py          # Hash, JWT, tokens SSE y permisos    
+      events.py            # Bus SSE en memoria    
+      impresion.py         # Comandas, ajustes y facturas simuladas en archivos    
+      services.py          # Reglas de negocio    
+      seed.py              # Datos iniciales    
+      routers/    
+        auth.py            # Login, usuario actual y token SSE    
+        usuarios.py        # Administración de usuarios    
+        menu.py            # Menú, mesas y CRUD administrativo    
+        pedidos.py         # Pedidos y comandas    
+        cuentas.py         # Caja, pagos y recibos    
+        reportes.py        # Ventas, productos, historial por pedido y cancelaciones    
+        eventos.py         # Endpoint SSE    
+    alembic/               # Migraciones    
+    pdv.db                 # Base de datos SQLite    
+    impresiones/           # Comandas, ajustes y facturas simuladas    
+    logs/                  # Logs    
+  frontend/                # Interfaz web conectada a la API (index.html, app.js, styles.css)    
+  documentos/              # Documento del proyecto y diagramas    
+      
    
 ```  
-**Documentación**  
-El documento del proyecto y los diagramas UML se encuentran en `documentos/`.  
