@@ -230,7 +230,6 @@ backend/ 
     impresiones/           # Comandas, ajustes y facturas simuladas    
     logs/                  # Logs    
   frontend/                # Interfaz web conectada a la API (index.html, app.js, styles.css)    
-  documentos/              # Documento del proyecto y diagramas    
       
    
 ```  
