@@ -11,6 +11,8 @@ from .models import (
     Rol,
 )
 
+MAX_CANTIDAD_POR_LINEA = 99
+
 
 class ORMModel(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -216,7 +218,7 @@ class LineaIn(BaseModel):
     producto_id: int | None = None
     nombre: str | None = Field(default=None, min_length=1, max_length=120)
     precio_unitario: int | None = Field(default=None, gt=0)
-    cantidad: int = Field(default=1, ge=1, le=99)
+    cantidad: int = Field(default=1, ge=1, le=MAX_CANTIDAD_POR_LINEA)
     observacion: str = Field(default="", max_length=500)
     opcion_ids: list[int] = Field(default_factory=list)
     area: AreaPreparacion | None = None
@@ -250,7 +252,9 @@ class LineaOut(ORMModel):
 
 class ComandaOut(ORMModel):
     id: int
+    numero_area: int
     pedido_id: int
+    cuenta_id: int
     mesa_numero: int
     area: AreaPreparacion
     estado: EstadoComanda
@@ -276,6 +280,10 @@ class PedidoOut(ORMModel):
     total: int
     lineas: list[LineaOut]
     comandas: list[ComandaOut]
+
+
+class CantidadLineaIn(BaseModel):
+    cantidad: int = Field(ge=1, le=MAX_CANTIDAD_POR_LINEA)
 
 
 class PedidoIn(BaseModel):
@@ -331,6 +339,13 @@ class ReciboOut(BaseModel):
     pagos: list[PagoOut]
     pagado: int
     saldo: int
+
+
+class FacturaOut(BaseModel):
+    numero_factura: str
+    cuenta_id: int
+    texto: str
+    archivo: str | None
 
 
 class VentaMetodoOut(BaseModel):

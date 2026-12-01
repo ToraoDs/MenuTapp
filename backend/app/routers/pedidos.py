@@ -2,7 +2,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from ..database import get_db
@@ -19,6 +19,7 @@ from ..models import (
     Usuario,
 )
 from ..schemas import (
+    CantidadLineaIn,
     ComandaOut,
     EstadoComandaIn,
     PedidoIn,
@@ -27,12 +28,14 @@ from ..schemas import (
 from ..security import requiere_roles
 from ..services import (
     DomainError,
+    actualizar_cantidad_linea,
     cambiar_estado_comanda,
     cancelar_linea,
     cancelar_pedido,
     confirmar_pedido,
     crear_pedido,
     puede_modificarse,
+    rango_dia_local,
     reemplazar_lineas,
 )
 
@@ -41,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 roles_pedido = requiere_roles(Rol.MESERO, Rol.ADMINISTRADOR)
 roles_cancelar_linea = requiere_roles(Rol.MESERO, Rol.CAJERA, Rol.ADMINISTRADOR)
+roles_cancelar_pedido = requiere_roles(Rol.MESERO, Rol.CAJERA, Rol.ADMINISTRADOR)
 roles_comanda = requiere_roles(Rol.ENCARGADO_AREA, Rol.PATINADOR, Rol.ADMINISTRADOR)
 roles_estado = requiere_roles(Rol.ENCARGADO_AREA, Rol.ADMINISTRADOR)
 roles_entrega = requiere_roles(Rol.PATINADOR, Rol.MESERO, Rol.ADMINISTRADOR)
@@ -189,16 +193,20 @@ def cancelar(
     pedido_id: int,
     motivo: str = Query(default=""),
     db: Session = Depends(get_db),
-    usuario: Usuario = Depends(roles_pedido),
+    usuario: Usuario = Depends(roles_cancelar_pedido),
 ):
     pedido = _cargar_pedido(db, pedido_id)
-    _validar_propietario(pedido, usuario)
-    if not puede_modificarse(pedido) and usuario.rol != Rol.ADMINISTRADOR:
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            "El pedido ya está en preparación; requiere autorización del administrador",
-        )
-    cancelar_pedido(db, pedido, usuario, motivo)
+    if usuario.rol == Rol.MESERO:
+        _validar_propietario(pedido, usuario)
+        if pedido.confirmado:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "El pedido ya fue enviado; solo caja o administración pueden cancelarlo",
+            )
+    try:
+        cancelar_pedido(db, pedido, usuario, motivo)
+    except DomainError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -228,6 +236,32 @@ def cancelar_plato(
     return _cargar_pedido(db, pedido_id)
 
 
+@router.patch("/pedidos/{pedido_id}/lineas/{linea_id}", response_model=PedidoOut)
+def cambiar_cantidad(
+    pedido_id: int,
+    linea_id: int,
+    payload: CantidadLineaIn,
+    db: Session = Depends(get_db),
+    usuario: Usuario = Depends(roles_cancelar_linea),
+):
+    pedido = _cargar_pedido(db, pedido_id)
+    linea = next((item for item in pedido.lineas if item.id == linea_id), None)
+    if linea is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Línea no encontrada")
+    if usuario.rol == Rol.MESERO:
+        _validar_propietario(pedido, usuario)
+        if pedido.confirmado:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "El pedido ya fue enviado; solo caja o administración pueden cambiar cantidades",
+            )
+    try:
+        actualizar_cantidad_linea(db, linea, payload.cantidad, usuario)
+    except DomainError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
+    return _cargar_pedido(db, pedido_id)
+
+
 @router.get("/comandas", response_model=list[ComandaOut])
 def listar_comandas(
     area: AreaPreparacion | None = None,
@@ -245,13 +279,29 @@ def listar_comandas(
             .selectinload(Pedido.cuenta)
             .selectinload(Cuenta.mesa),
         )
-        .order_by(Comanda.id)
+        .order_by(Comanda.recibida_en, Comanda.id)
     )
 
     if usuario.rol == Rol.ENCARGADO_AREA:
         area = usuario.area
     elif usuario.rol == Rol.PATINADOR:
-        estado = EstadoComanda.LISTO
+        query = query.where(
+            Comanda.estado.in_([EstadoComanda.LISTO, EstadoComanda.ENTREGADO])
+        )
+
+    inicio_dia, _ = rango_dia_local()
+    query = query.where(
+        or_(
+            Comanda.estado.in_(
+                [
+                    EstadoComanda.PENDIENTE,
+                    EstadoComanda.EN_PREPARACION,
+                    EstadoComanda.LISTO,
+                ]
+            ),
+            Comanda.recibida_en >= inicio_dia,
+        )
+    )
 
     if area is not None:
         query = query.where(Comanda.area == area)

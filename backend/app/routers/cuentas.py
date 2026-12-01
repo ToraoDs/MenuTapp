@@ -1,12 +1,15 @@
 from datetime import date, datetime, time, timedelta, timezone
+import logging
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from ..config import settings
 from ..database import get_db
+from ..impresion import generar_factura, guardar_factura, numero_factura
 from ..models import (
     Comanda,
     Cuenta,
@@ -17,10 +20,11 @@ from ..models import (
     Rol,
     Usuario,
 )
-from ..schemas import CuentaOut, LineaOut, PagoIn, PagoOut, ReciboOut
+from ..schemas import CuentaOut, FacturaOut, LineaOut, PagoIn, PagoOut, ReciboOut
 from ..security import requiere_roles
 from ..services import DomainError, enviar_cuenta_a_caja, registrar_pago
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/cuentas", tags=["cuentas"])
 roles_caja = requiere_roles(Rol.CAJERA, Rol.ADMINISTRADOR)
 roles_envio = requiere_roles(Rol.MESERO, Rol.ADMINISTRADOR)
@@ -195,3 +199,43 @@ def pagar(cuenta_id: int, payload: PagoIn, db: Session = Depends(get_db)):
 )
 def recibo(cuenta_id: int, db: Session = Depends(get_db)):
     return _recibo(_cargar_cuenta(db, cuenta_id))
+
+
+def _cuenta_facturable(db: Session, cuenta_id: int) -> Cuenta:
+    cuenta = _cargar_cuenta(db, cuenta_id)
+    if cuenta.estado != EstadoCuenta.PAGADA:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "La factura solo se genera cuando la cuenta está pagada",
+        )
+    return cuenta
+
+
+@router.get(
+    "/{cuenta_id}/factura",
+    response_class=PlainTextResponse,
+    dependencies=[Depends(roles_caja)],
+)
+def ver_factura(cuenta_id: int, db: Session = Depends(get_db)):
+    return generar_factura(_cuenta_facturable(db, cuenta_id))
+
+
+@router.post(
+    "/{cuenta_id}/factura",
+    response_model=FacturaOut,
+    dependencies=[Depends(roles_caja)],
+)
+def imprimir_factura(cuenta_id: int, db: Session = Depends(get_db)):
+    cuenta = _cuenta_facturable(db, cuenta_id)
+    texto = generar_factura(cuenta)
+    try:
+        archivo = guardar_factura(cuenta, texto)
+    except OSError:
+        logger.exception("No se pudo guardar la factura de la cuenta %s", cuenta_id)
+        archivo = None
+    return FacturaOut(
+        numero_factura=numero_factura(cuenta),
+        cuenta_id=cuenta.id,
+        texto=texto,
+        archivo=archivo,
+    )

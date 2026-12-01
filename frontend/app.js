@@ -1,5 +1,6 @@
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const money = n => '$ ' + Number(n || 0).toLocaleString('es-CO');
+const MAX_CANTIDAD = 99;
 const getToken = () => localStorage.getItem('pdv_token');
 const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fechaHora = iso => {
@@ -17,7 +18,10 @@ function htmlLineas(lineas, cancelarEn = null) {
     const quitar = cancelarEn && !anulada && l.id
       ? ` <button data-cancelar-linea="${l.id}" data-pedido="${cancelarEn}" aria-label="Cancelar plato" style="color:var(--bad);font-size:15px;padding:0 6px">✕</button>`
       : '';
-    return `<div><span style="${anulada ? 'text-decoration:line-through;opacity:.6' : ''}">${l.cantidad}× ${esc(l.nombre)}${opts}${obs} — ${money(l.subtotal)}</span>${motivo}${quitar}</div>`;
+    const cantidad = cancelarEn && !anulada && l.id
+      ? ` <button data-qty-linea="${l.id}" data-pedido="${cancelarEn}" data-nueva="${l.cantidad - 1}" aria-label="Quitar una unidad" style="font-size:15px;padding:0 6px" ${l.cantidad <= 1 ? 'disabled' : ''}>−</button><button data-qty-linea="${l.id}" data-pedido="${cancelarEn}" data-nueva="${l.cantidad + 1}" aria-label="Agregar una unidad" style="font-size:15px;padding:0 6px" ${l.cantidad >= MAX_CANTIDAD ? 'disabled' : ''} title="Máximo ${MAX_CANTIDAD} unidades por producto">+</button>`
+      : '';
+    return `<div><span style="${anulada ? 'text-decoration:line-through;opacity:.6' : ''}">${l.cantidad}× ${esc(l.nombre)}${opts}${obs} — ${money(l.subtotal)}</span>${motivo}${cantidad}${quitar}</div>`;
   }).join('')}</div>`;
 }
 
@@ -26,6 +30,14 @@ let ADMIN_MENU = [];
 let ADMIN_GRUPOS = [];
 let adminTab = 'cats';
 let draft = null, filter = 'all', cat = 0, cur = null, curOpts = [], curQty = 1, openId = null;
+
+function etiquetaCuenta(mesa, cuenta, pedido, comanda) {
+  const partes = [`Mesa ${mesa}`];
+  if (cuenta != null) partes.push(`Cuenta #${cuenta}`);
+  if (pedido != null) partes.push(`Pedido #${pedido}`);
+  if (comanda != null) partes.push(`Comanda #${comanda}`);
+  return partes.join(' · ');
+}
 
 const AREAS_LABEL = {
   PARRILLA: 'Parrilla',
@@ -175,6 +187,7 @@ function aplicarPermisosRol() {
 }
 
 function mostrarLogin(mensaje = '') {
+  detenerRefresco();
   localStorage.removeItem('pdv_token');
   localStorage.removeItem('pdv_usuario');
   $$('.view').forEach(x => x.classList.toggle('on', x.id === 'v-login'));
@@ -196,6 +209,11 @@ async function asegurarToken() {
   return token;
 }
 
+function mensajeError(detalle) {
+  if (Array.isArray(detalle)) return detalle.map(d => d.msg || String(d)).join('; ') || 'Error en la petición';
+  return detalle || 'Error en la petición';
+}
+
 async function api(url, options = {}) {
   const token = await asegurarToken();
   const res = await fetch(url, {
@@ -214,12 +232,184 @@ async function api(url, options = {}) {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    const e = new Error(err.detail || 'Error en la petición');
+    const e = new Error(mensajeError(err.detail));
     e.status = res.status;
     throw e;
   }
   return res.status === 204 ? null : res.json();
 }
+
+const REFRESCO_MS = 3000;
+const REFRESCO_EVENTO_MS = 150;
+const SSE_ESPERA_MIN_MS = 3000;
+const SSE_ESPERA_MAX_MS = 15000;
+const EVENTOS_SSE = ['pedido_creado', 'pedido_confirmado', 'pedido_cancelado', 'linea_cancelada', 'comanda_creada', 'comanda_estado', 'comanda_entregada', 'linea_actualizada', 'cuenta_enviada_caja', 'pago_parcial', 'cuenta_pagada', 'cuenta_cancelada', 'mesa_actualizada'];
+
+const solicitudes = {};
+const completadas = {};
+let firmas = {};
+let sseSource = null;
+let sseTemporizador = null;
+let sseGeneracion = 0;
+let sseIntentos = 0;
+let sseConectando = false;
+let pollingId = null;
+let eventoPendiente = null;
+
+const vistaActiva = () => (document.querySelector('.view.on')?.id || '').replace(/^v-/, '');
+
+async function pedirRecurso(clave, url, opts = {}) {
+  const enVuelo = solicitudes[clave];
+  if (enVuelo && opts.omitirSiOcupado) return undefined;
+  if (opts.maxEdadMs) {
+    const previa = completadas[clave];
+    const reciente = previa && previa.url === url && Date.now() - previa.en < opts.maxEdadMs;
+    if (enVuelo || reciente) return undefined;
+  }
+  if (enVuelo) enVuelo.abort();
+  const controlador = new AbortController();
+  solicitudes[clave] = controlador;
+  try {
+    const datos = await api(url, { signal: controlador.signal });
+    if (solicitudes[clave] !== controlador) return undefined;
+    completadas[clave] = { url, en: Date.now() };
+    return datos;
+  } catch (e) {
+    if (e.name === 'AbortError' || solicitudes[clave] !== controlador) return undefined;
+    throw e;
+  } finally {
+    if (solicitudes[clave] === controlador) delete solicitudes[clave];
+  }
+}
+
+function hayCambios(clave, url, datos, opts = {}) {
+  const firma = `${url}|${JSON.stringify(datos)}`;
+  if (!opts.forzar && firmas[clave] === firma) return false;
+  firmas[clave] = firma;
+  return true;
+}
+
+function refrescarVista(vista = vistaActiva(), opts = {}) {
+  const base = { silencioso: true, ...opts };
+  switch (vista) {
+    case 'orders':
+    case 'detail':
+      return Promise.all([cargarPedidosAPI(base), cargarMesas(base)]);
+    case 'menu':
+      return cargarMesas(base);
+    case 'kds':
+      return cargarComandas(base);
+    case 'sales':
+      return cargarCuentas(base);
+    default:
+      return Promise.resolve();
+  }
+}
+
+function refrescarPorEvento() {
+  if (eventoPendiente) return;
+  eventoPendiente = setTimeout(() => {
+    eventoPendiente = null;
+    if (getToken()) refrescarVista();
+  }, REFRESCO_EVENTO_MS);
+}
+
+function estadoSSE(enVivo) {
+  const st = $('#sseStatus');
+  if (!st) return;
+  st.textContent = enVivo ? 'SSE: en vivo' : 'SSE: reconectando...';
+  st.className = enVivo ? 'tag g' : 'tag w';
+}
+
+function cerrarSSE() {
+  sseGeneracion += 1;
+  clearTimeout(sseTemporizador);
+  sseTemporizador = null;
+  if (sseSource) {
+    sseSource.close();
+    sseSource = null;
+  }
+}
+
+function programarReconexionSSE() {
+  if (sseTemporizador || !getToken()) return;
+  const espera = Math.min(SSE_ESPERA_MIN_MS * 2 ** sseIntentos, SSE_ESPERA_MAX_MS);
+  sseIntentos += 1;
+  sseTemporizador = setTimeout(() => {
+    sseTemporizador = null;
+    conectarSSE();
+  }, espera);
+}
+
+async function conectarSSE() {
+  cerrarSSE();
+  if (!getToken()) return;
+  const generacion = sseGeneracion;
+  sseConectando = true;
+  try {
+    const res = await api('/api/auth/eventos-token', { method: 'POST' });
+    if (generacion !== sseGeneracion) return;
+    const es = new EventSource(`/api/eventos?token=${encodeURIComponent(res.token)}`);
+    sseSource = es;
+    es.onopen = () => {
+      if (generacion !== sseGeneracion) return;
+      sseIntentos = 0;
+      estadoSSE(true);
+      refrescarVista(undefined, { maxEdadMs: 1500 });
+    };
+    es.onerror = () => {
+      if (generacion !== sseGeneracion) return;
+      estadoSSE(false);
+      cerrarSSE();
+      programarReconexionSSE();
+    };
+    EVENTOS_SSE.forEach(ev => es.addEventListener(ev, refrescarPorEvento));
+  } catch (e) {
+    if (generacion !== sseGeneracion) return;
+    console.warn('SSE no iniciado:', e.message);
+    estadoSSE(false);
+    programarReconexionSSE();
+  } finally {
+    if (generacion === sseGeneracion) sseConectando = false;
+  }
+}
+
+function iniciarRefresco() {
+  clearInterval(pollingId);
+  pollingId = setInterval(() => {
+    if (document.hidden || !getToken()) return;
+    refrescarVista(undefined, { omitirSiOcupado: true });
+  }, REFRESCO_MS);
+}
+
+function detenerRefresco() {
+  cerrarSSE();
+  sseIntentos = 0;
+  sseConectando = false;
+  clearInterval(pollingId);
+  pollingId = null;
+  clearTimeout(eventoPendiente);
+  eventoPendiente = null;
+  Object.keys(solicitudes).forEach(k => {
+    solicitudes[k].abort();
+    delete solicitudes[k];
+  });
+  Object.keys(completadas).forEach(k => delete completadas[k]);
+  firmas = {};
+}
+
+function alVolver() {
+  if (document.hidden || !getToken()) return;
+  if (!sseSource && !sseConectando) {
+    sseIntentos = 0;
+    conectarSSE();
+  }
+  refrescarVista(undefined, { maxEdadMs: 1000 });
+}
+
+document.addEventListener('visibilitychange', alVolver);
+window.addEventListener('focus', alVolver);
+window.addEventListener('online', alVolver);
 
 async function cargarMenu() {
   try {
@@ -242,9 +432,11 @@ function go(v) {
       v = conf.inicio;
     }
   }
+  const anterior = vistaActiva();
   $$('.view').forEach(x => x.classList.toggle('on', x.id === 'v-' + v));
   const navKey = v === 'detail' ? 'orders' : (v === 'admin-menu' ? 'menu' : v);
   $$('nav button[data-go]').forEach(b => b.classList.toggle('on', b.dataset.go === navKey));
+  if (v !== anterior && v !== 'login' && getToken()) refrescarVista(v, { maxEdadMs: 1500 });
 }
 
 const total = o => o.lines.reduce((s, l) => s + l.unit * l.qty, 0);
@@ -347,6 +539,9 @@ function syncModal() {
     b.classList.toggle('off', !sel && curOpts[gi].length >= grupos[gi].max_opciones && grupos[gi].max_opciones > 1);
   });
   $('#mQty').textContent = curQty;
+  $('#mMinus').disabled = curQty <= 1;
+  $('#mPlus').disabled = curQty >= MAX_CANTIDAD;
+  $('#mPlus').title = curQty >= MAX_CANTIDAD ? `Máximo ${MAX_CANTIDAD} unidades por producto` : '';
   $('#mAdd').textContent = 'Agregar ' + money(unit() * curQty);
 }
 
@@ -360,7 +555,7 @@ $('#mBody').onclick = e => {
   syncModal();
 };
 $('#mMinus').onclick = () => { if (curQty > 1) { curQty--; syncModal(); } };
-$('#mPlus').onclick = () => { curQty++; syncModal(); };
+$('#mPlus').onclick = () => { if (curQty < MAX_CANTIDAD) { curQty++; syncModal(); } };
 $('#mClose').onclick = () => $('#modal').classList.remove('on');
 $('#modal').onclick = e => { if (e.target.id === 'modal') $('#modal').classList.remove('on'); };
 document.addEventListener('keydown', e => {
@@ -1033,7 +1228,7 @@ function renderRevision() {
   const editable = !cancelado && !pagado && (esDraft || !enviado || u?.rol === 'ADMINISTRADOR');
 
   $('#dh').className = 'dh' + (pagado ? ' paid' : '');
-  $('#dh').innerHTML = `<span>${esDraft ? 'Nuevo pedido' : `Pedido #${p.id}`} · Mesa ${mesa}${esDraft ? '' : ` · ${p.estado}`}</span><button id="dx" aria-label="Cerrar">✕</button>`;
+  $('#dh').innerHTML = `<span>${esDraft ? `Nuevo pedido · Mesa ${mesa}` : etiquetaCuenta(mesa, p.cuenta_id, p.id)}${esDraft ? '' : ` · ${p.estado}`}</span><button id="dx" aria-label="Cerrar">✕</button>`;
   $('#dx').onclick = () => go(esDraft ? 'menu' : 'orders');
 
   $('#items').innerHTML = lineas.length ? lineas.map(l => {
@@ -1044,6 +1239,7 @@ function renderRevision() {
         ${detalle ? `<small>${detalle}</small>` : ''}
         <small>${money(l.precio_unitario)} c/u${anulada && l.motivo_cancelacion ? ` · Cancelado: ${esc(l.motivo_cancelacion)}` : ''}</small></div>
       <div style="display:flex;align-items:center">${anulada ? '' : money(l.subtotal)}
+        ${editable && !anulada ? `<button data-qty="${l.id}" data-nueva="${l.cantidad - 1}" aria-label="Quitar una unidad" ${l.cantidad <= 1 ? 'disabled' : ''}>−</button><button data-qty="${l.id}" data-nueva="${l.cantidad + 1}" aria-label="Agregar una unidad" ${l.cantidad >= MAX_CANTIDAD ? 'disabled' : ''} title="Máximo ${MAX_CANTIDAD} unidades por producto">+</button>` : ''}
         ${editable && !anulada ? `<button data-rm="${l.id}" aria-label="Quitar ${esc(l.nombre)}">✕</button>` : ''}</div>
     </div>`;
   }).join('') : '<div class="empty">El pedido está vacío. Vuelve al menú para agregar productos.</div>';
@@ -1054,11 +1250,34 @@ function renderRevision() {
   $('#paidTag').textContent = esDraft ? 'Sin enviar' : (pagado ? 'Pagado' : cancelado ? 'Cancelado' : enviado ? 'Enviado a cocina' : 'Borrador');
   $('#paidTag').className = 'tag ' + (pagado ? 'g' : 'w');
   $('#accept').style.display = (esDraft || (!enviado && !cancelado && !pagado)) ? '' : 'none';
-  $('#cancel').style.display = cancelado || pagado ? 'none' : '';
+  $('#cancel').style.display = cancelado || pagado || (enviado && u?.rol === 'MESERO') ? 'none' : '';
   $('#cancel').textContent = esDraft ? 'Descartar' : 'Cancelar pedido';
   $('#revAdd').style.display = cancelado || pagado ? 'none' : '';
 
   $('#items').onclick = async e => {
+    const q = e.target.closest('[data-qty]');
+    if (q) {
+      const nueva = +q.dataset.nueva;
+      if (nueva < 1 || nueva > MAX_CANTIDAD) return;
+      if (esDraft) {
+        draft.lines[+q.dataset.qty].qty = nueva;
+        renderRevision();
+        return;
+      }
+      try {
+        const upd = await api(`/api/pedidos/${p.id}/lineas/${+q.dataset.qty}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ cantidad: nueva })
+        });
+        const i = PEDIDOS_API.findIndex(x => x.id === upd.id);
+        if (i >= 0) PEDIDOS_API[i] = upd;
+        await Promise.all([cargarPedidosAPI(), cargarMesas()]);
+        renderRevision();
+      } catch (err) {
+        alert(err.message);
+      }
+      return;
+    }
     const b = e.target.closest('[data-rm]');
     if (!b) return;
     if (esDraft) {
@@ -1274,16 +1493,23 @@ $('#usersList').onclick = async e => {
 /* ---------- CUENTAS, CAJA, RECIBOS Y REPORTES ---------- */
 let CUENTAS_API = [];
 
-async function cargarCuentas() {
+async function cargarCuentas(opts = {}) {
   const u = getUsuarioActual();
   if (!u || !['CAJERA', 'ADMINISTRADOR'].includes(u.rol)) return;
   const estado = $('#cajaEstadoFilter')?.value ?? 'ABIERTA';
   const qs = estado ? `?estado=${encodeURIComponent(estado)}` : '';
+  const url = `/api/cuentas${qs}`;
   try {
-    CUENTAS_API = await api(`/api/cuentas${qs}`);
+    const datos = await pedirRecurso('cuentas', url, opts);
+    if (datos === undefined || !hayCambios('cuentas', url, datos, opts)) return;
+    CUENTAS_API = datos;
     renderCuentas();
   } catch (e) {
-    $('#cuentasList').innerHTML = `<div class="empty" style="color:var(--bad)">Error: ${e.message}</div>`;
+    if (opts.silencioso) {
+      console.warn('No se pudieron actualizar las cuentas:', e.message);
+      return;
+    }
+    $('#cuentasList').innerHTML = `<div class="empty" style="color:var(--bad)">Error: ${esc(e.message)}</div>`;
   }
 }
 
@@ -1303,7 +1529,10 @@ function renderCuentas() {
     const detalle = pedidos.map(p => {
       const cancelable = esAbierta && sinPagos && p.estado !== 'CANCELADO';
       return `<div style="margin-top:6px">
-        <small style="color:var(--mut)">Pedido #${p.id} · ${esc(p.mesero?.nombre || '')} · ${p.estado}${p.estado === 'CANCELADO' && p.motivo_cancelacion ? ` · ${esc(p.motivo_cancelacion)}` : ''}</small>
+        <div class="row">
+          <small style="color:var(--mut)">${etiquetaCuenta(p.mesa_numero, p.cuenta_id, p.id)} · ${esc(p.mesero?.nombre || '')} · ${p.estado}${p.estado === 'CANCELADO' && p.motivo_cancelacion ? ` · ${esc(p.motivo_cancelacion)}` : ''}</small>
+          ${cancelable ? `<button class="btn bad sm" data-caja-cancelar-pedido="${p.id}">Cancelar pedido</button>` : ''}
+        </div>
         ${htmlLineas(p.lineas, cancelable ? p.id : null)}
       </div>`;
     }).join('');
@@ -1313,7 +1542,7 @@ function renderCuentas() {
     return `
       <div class="order ${esAbierta ? '' : 'paid'}" style="${esCancelada ? 'opacity:.65;border-left-color:var(--bad)' : ''}">
         <div class="row">
-          <b>Cuenta #${c.id} · Mesa ${c.mesa_numero}</b>
+          <b>${etiquetaCuenta(c.mesa_numero, c.id)}</b>
           <span>${money(monto)}</span>
         </div>
         <div class="row">
@@ -1328,6 +1557,7 @@ function renderCuentas() {
         <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap">
           ${esAbierta && c.saldo > 0 ? `<button class="btn ok sm" data-cobrar-cuenta="${c.id}">Cobrar</button>` : ''}
           ${(c.pagos || []).length ? `<button class="btn ghost sm" data-recibo-cuenta="${c.id}">Ver recibo</button>` : ''}
+          ${c.estado === 'PAGADA' ? `<button class="btn sm" data-factura-cuenta="${c.id}">Imprimir factura</button>` : ''}
         </div>
       </div>
     `;
@@ -1335,13 +1565,58 @@ function renderCuentas() {
 }
 
 $('#cajaEstadoFilter').onchange = () => cargarCuentas();
-$('#btnRefreshCuentas').onclick = () => cargarCuentas();
+$('#btnRefreshCuentas').onclick = () => cargarCuentas({ forzar: true });
+
+function imprimirTextoTicket(texto) {
+  const marco = document.createElement('iframe');
+  marco.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0';
+  document.body.appendChild(marco);
+  const doc = marco.contentWindow.document;
+  doc.open();
+  doc.write(`<!doctype html><html><head><meta charset="utf-8"><style>@page{size:80mm auto;margin:4mm}body{margin:0}pre{font:12px/1.35 'Courier New',monospace;margin:0;white-space:pre}</style></head><body><pre>${esc(texto)}</pre></body></html>`);
+  doc.close();
+  marco.contentWindow.focus();
+  marco.contentWindow.print();
+  setTimeout(() => marco.remove(), 2000);
+}
+
+async function abrirFactura(cuentaId) {
+  let f;
+  try {
+    f = await api(`/api/cuentas/${cuentaId}/factura`, { method: 'POST' });
+  } catch (err) {
+    alert(err.message);
+    return;
+  }
+  $('#amTitle').textContent = `Factura ${f.numero_factura}`;
+  $('#amForm').innerHTML = `
+    <pre style="font:12px/1.35 'Courier New',monospace;white-space:pre;overflow-x:auto;margin:0;padding:10px;background:var(--card);border:1px solid var(--line);border-radius:8px">${esc(f.texto)}</pre>
+    ${f.archivo ? `<small style="color:var(--mut)">Guardada en ${esc(f.archivo)}</small>` : ''}
+    <div class="row" style="margin-top:6px;gap:6px">
+      <button type="button" class="btn ghost" id="facCerrar" style="flex:1">Cerrar</button>
+      <button type="button" class="btn ghost" id="facDescargar" style="flex:1">Descargar</button>
+      <button type="button" class="btn ok" id="facImprimir" style="flex:1">Imprimir</button>
+    </div>
+  `;
+  $('#amForm').onsubmit = ev => ev.preventDefault();
+  $('#facCerrar').onclick = () => $('#adminModal').classList.remove('on');
+  $('#facImprimir').onclick = () => imprimirTextoTicket(f.texto);
+  $('#facDescargar').onclick = () => {
+    const url = URL.createObjectURL(new Blob([f.texto], { type: 'text/plain;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${f.numero_factura}.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+  $('#adminModal').classList.add('on');
+}
 
 function abrirModalCobro(cuentaId) {
   const c = CUENTAS_API.find(x => x.id === cuentaId);
   if (!c) return;
   const saldo = c.saldo;
-  $('#amTitle').textContent = `Cobrar Cuenta #${c.id} · Mesa ${c.mesa_numero}`;
+  $('#amTitle').textContent = `Cobrar · ${etiquetaCuenta(c.mesa_numero, c.id)}`;
   const pagosHtml = (c.pagos || []).map(pg => `<div>${pg.metodo}: ${money(pg.monto)}${pg.cambio ? ` (cambio ${money(pg.cambio)})` : ''}</div>`).join('');
   $('#amForm').innerHTML = `
     <div class="order">
@@ -1425,8 +1700,8 @@ function abrirModalCobro(cuentaId) {
         alert(`Pago parcial registrado: ${money(ultimo.monto)}\nSaldo pendiente: ${money(rec.saldo)}`);
         abrirModalCobro(cuentaId);
       } else {
-        $('#adminModal').classList.remove('on');
-        alert(`Cuenta pagada · Recibo ${rec.numero_recibo}${ultimo.cambio ? `\nCambio a devolver: ${money(ultimo.cambio)}` : ''}`);
+        if (ultimo.cambio) alert(`Cambio a devolver: ${money(ultimo.cambio)}`);
+        await abrirFactura(cuentaId);
       }
     } catch (err) {
       alert(err.message);
@@ -1443,6 +1718,35 @@ $('#cuentasList').onclick = async e => {
     return;
   }
 
+  const btnCantidad = e.target.closest('[data-qty-linea]');
+  if (btnCantidad) {
+    const nueva = +btnCantidad.dataset.nueva;
+    if (nueva < 1 || nueva > MAX_CANTIDAD) return;
+    try {
+      await api(`/api/pedidos/${+btnCantidad.dataset.pedido}/lineas/${+btnCantidad.dataset.qtyLinea}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ cantidad: nueva })
+      });
+      await Promise.all([cargarCuentas(), cargarMesas()]);
+    } catch (err) {
+      alert(err.message);
+    }
+    return;
+  }
+
+  const btnCancelarPedido = e.target.closest('[data-caja-cancelar-pedido]');
+  if (btnCancelarPedido) {
+    const motivo = prompt('Motivo de la cancelación del pedido:');
+    if (motivo === null) return;
+    try {
+      await api(`/api/pedidos/${+btnCancelarPedido.dataset.cajaCancelarPedido}?motivo=${encodeURIComponent(motivo.trim())}`, { method: 'DELETE' });
+      await Promise.all([cargarCuentas(), cargarMesas()]);
+    } catch (err) {
+      alert(err.message);
+    }
+    return;
+  }
+
   const btnQuitar = e.target.closest('[data-cancelar-linea]');
   if (btnQuitar) {
     const motivo = prompt('Motivo de la cancelación del plato:');
@@ -1453,6 +1757,12 @@ $('#cuentasList').onclick = async e => {
     } catch (err) {
       alert(err.message);
     }
+    return;
+  }
+
+  const btnFactura = e.target.closest('[data-factura-cuenta]');
+  if (btnFactura) {
+    await abrirFactura(+btnFactura.dataset.facturaCuenta);
     return;
   }
 
@@ -1566,8 +1876,27 @@ let mesaManual = false;
 let PEDIDOS_API = [];
 let COMANDAS_API = [];
 let kdsEstadoFiltro = '';
-let sseSource = null;
 
+function renderChipsKds() {
+  const u = getUsuarioActual();
+  const chips = $('#kdsEstadoChips');
+  if (!chips) return;
+  if (u?.rol === 'PATINADOR') {
+    kdsEstadoFiltro = 'LISTO';
+    chips.innerHTML = `
+      <button class="chip on" data-kds-estado="LISTO">Por entregar</button>
+      <button class="chip" data-kds-estado="ENTREGADO">Entregadas</button>
+      <button class="chip" data-kds-estado="">Todas</button>`;
+    return;
+  }
+  kdsEstadoFiltro = '';
+  chips.innerHTML = `
+    <button class="chip on" data-kds-estado="">Todas</button>
+    <button class="chip" data-kds-estado="PENDIENTE">Pendiente</button>
+    <button class="chip" data-kds-estado="EN_PREPARACION">En preparación</button>
+    <button class="chip" data-kds-estado="LISTO">Listo</button>
+    <button class="chip" data-kds-estado="ENTREGADO">Entregado</button>`;
+}
 function actualizarAvisoMesa() {
   const aviso = $('#mesaAviso');
   const sel = $('#draftMesa');
@@ -1581,10 +1910,15 @@ function actualizarAvisoMesa() {
   }
 }
 
-async function cargarMesas() {
+async function cargarMesas(opts = {}) {
   try {
-    MESAS = await api('/api/mesas');
+    const datos = await pedirRecurso('mesas', '/api/mesas', opts);
+    if (datos === undefined) return;
+    MESAS = datos;
     const selDraft = $('#draftMesa');
+    const selFilter = $('#orderMesaFilter');
+    const enUso = [selDraft, selFilter].includes(document.activeElement);
+    if (enUso || !hayCambios('mesas', '/api/mesas', datos, opts)) return;
     if (selDraft) {
       const previa = selDraft.value;
       selDraft.innerHTML = MESAS.map(m =>
@@ -1595,7 +1929,6 @@ async function cargarMesas() {
       selDraft.value = (mesaManual && conservar) ? previa : String(libre ? libre.numero : '');
       actualizarAvisoMesa();
     }
-    const selFilter = $('#orderMesaFilter');
     if (selFilter) {
       const actual = selFilter.value;
       selFilter.innerHTML = '<option value="">Todas las mesas</option>' + MESAS.map(m =>
@@ -1613,16 +1946,30 @@ $('#draftMesa').onchange = () => {
   actualizarAvisoMesa();
 };
 
-async function cargarPedidosAPI() {
+function refrescarRevisionAbierta() {
+  if (vistaActiva() !== 'detail' || REVISION.modo !== 'pedido') return;
+  if (PEDIDOS_API.some(x => x.id === REVISION.pedidoId)) renderRevision();
+  else go('orders');
+}
+
+async function cargarPedidosAPI(opts = {}) {
   const u = getUsuarioActual();
   if (!u || !['MESERO', 'ADMINISTRADOR'].includes(u.rol)) return;
   const mesa = $('#orderMesaFilter')?.value;
   const qs = mesa ? `?mesa=${encodeURIComponent(mesa)}` : '';
+  const url = `/api/pedidos${qs}`;
   try {
-    PEDIDOS_API = await api(`/api/pedidos${qs}`);
+    const datos = await pedirRecurso('pedidos', url, opts);
+    if (datos === undefined || !hayCambios('pedidos', url, datos, opts)) return;
+    PEDIDOS_API = datos;
     renderPedidosAPI();
+    refrescarRevisionAbierta();
   } catch (e) {
-    $('#orderList').innerHTML = `<div class="empty" style="color:var(--bad)">Error: ${e.message}</div>`;
+    if (opts.silencioso) {
+      console.warn('No se pudieron actualizar los pedidos:', e.message);
+      return;
+    }
+    $('#orderList').innerHTML = `<div class="empty" style="color:var(--bad)">Error: ${esc(e.message)}</div>`;
   }
 }
 
@@ -1653,14 +2000,16 @@ function renderPedidosAPI() {
     return true;
   });
 
+  const rolActual = getUsuarioActual()?.rol;
   $('#orderList').innerHTML = lista.length ? lista.map(p => {
     const esPagado = p.estado === 'PAGADO';
+    const puedeCancelar = !esPagado && p.estado !== 'CANCELADO' && (rolActual !== 'MESERO' || !p.confirmado);
     const esCancelado = p.estado === 'CANCELADO';
     const itemsCount = (p.lineas || []).filter(l => l.activa).reduce((acc, l) => acc + l.cantidad, 0);
     return `
       <div class="order ${esPagado ? 'paid' : ''}" style="${esCancelado ? 'opacity:.65;border-left-color:var(--bad)' : ''}">
         <div class="row">
-          <b>Pedido #${p.id} · Mesa ${p.mesa_numero}</b>
+          <b>${etiquetaCuenta(p.mesa_numero, p.cuenta_id, p.id)}</b>
           <span>${money(p.total)}</span>
         </div>
         <div class="row">
@@ -1676,7 +2025,7 @@ function renderPedidosAPI() {
           ${!esCancelado ? `<button class="btn ghost sm" data-revisar-pedido="${p.id}">Revisar</button>` : ''}
           ${!p.confirmado && !esCancelado ? `<button class="btn ok sm" data-confirmar-pedido="${p.id}">Enviar a cocina</button>` : ''}
           ${p.confirmado && !esPagado && !esCancelado ? `<button class="btn ghost sm" data-enviar-caja="${p.cuenta_id}" data-mesa="${p.mesa_numero}">Enviar a caja</button>` : ''}
-          ${!esPagado && !esCancelado ? `<button class="btn bad sm" data-cancelar-pedido="${p.id}">Cancelar</button>` : ''}
+          ${puedeCancelar ? `<button class="btn bad sm" data-cancelar-pedido="${p.id}">Cancelar</button>` : ''}
         </div>
       </div>
     `;
@@ -1768,15 +2117,22 @@ async function enviarBorrador() {
   }
 }
 
-async function cargarComandas() {
+async function cargarComandas(opts = {}) {
   const u = getUsuarioActual();
   if (!u || !['ADMINISTRADOR', 'ENCARGADO_AREA', 'PATINADOR'].includes(u.rol)) return;
   const qs = kdsEstadoFiltro ? `?estado=${encodeURIComponent(kdsEstadoFiltro)}` : '';
+  const url = `/api/comandas${qs}`;
   try {
-    COMANDAS_API = await api(`/api/comandas${qs}`);
+    const datos = await pedirRecurso('comandas', url, opts);
+    if (datos === undefined || !hayCambios('comandas', url, datos, opts)) return;
+    COMANDAS_API = datos;
     renderComandas();
   } catch (e) {
-    $('#kdsList').innerHTML = `<div class="empty" style="color:var(--bad)">Error: ${e.message}</div>`;
+    if (opts.silencioso) {
+      console.warn('No se pudieron actualizar las comandas:', e.message);
+      return;
+    }
+    $('#kdsList').innerHTML = `<div class="empty" style="color:var(--bad)">Error: ${esc(e.message)}</div>`;
   }
 }
 
@@ -1809,14 +2165,14 @@ function renderComandas() {
     return `
       <div class="order">
         <div class="row">
-          <b>Comanda #${String(c.id).padStart(6, '0')} · Mesa ${c.mesa_numero}</b>
+          <b>${etiquetaCuenta(c.mesa_numero, c.cuenta_id, c.pedido_id, c.numero_area)}</b>
           <span class="tag">${AREAS_LABEL[c.area] || c.area}</span>
         </div>
         <div class="row">
           ${c.estado === 'CANCELADA'
             ? '<span class="tag" style="background:#f6d0d0;color:var(--bad)">CANCELADA</span>'
             : `<span class="tag w">${c.estado}</span>`}
-          <small style="color:var(--mut)">Pedido #${c.pedido_id}</small>
+          <small style="color:var(--mut)">${new Date(c.recibida_en + 'Z').toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}</small>
         </div>
         <div style="font-size:13px;display:grid;gap:4px;margin-top:4px">
           ${(c.lineas || []).map(l => {
@@ -1845,7 +2201,7 @@ $('#kdsEstadoChips').onclick = e => {
   cargarComandas();
 };
 
-$('#btnRefreshKds').onclick = () => cargarComandas();
+$('#btnRefreshKds').onclick = () => cargarComandas({ forzar: true });
 $('#btnOpenKds').onclick = () => { cargarComandas(); go('kds'); };
 
 $('#kdsList').onclick = async e => {
@@ -1854,7 +2210,8 @@ if (btnImp) {
   const id = +btnImp.dataset.kdsImprimir;
   try {
     const res = await api(`/api/comandas/${id}/imprimir`, { method: 'POST' });
-    alert(`Comanda #${String(id).padStart(6, '0')} enviada a impresión${res.archivo_impresion ? ` (${res.archivo_impresion})` : ''}.`);
+    const cm = COMANDAS_API.find(x => x.id === id);
+    alert(`${cm ? etiquetaCuenta(cm.mesa_numero, cm.cuenta_id, cm.pedido_id, cm.numero_area) : `Comanda ${id}`} enviada a impresión${res.archivo_impresion ? ` (${res.archivo_impresion})` : ''}.`);
     await cargarComandas();
   } catch (err) {
     alert(err.message);
@@ -1878,7 +2235,8 @@ if (btnTkt) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `comanda-${String(id).padStart(6, '0')}.txt`;
+    const cmt = COMANDAS_API.find(x => x.id === id);
+    a.download = cmt ? `comanda-${cmt.area}-${String(cmt.numero_area).padStart(3, '0')}.txt` : `comanda-${id}.txt`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   } catch (err) {
@@ -1909,51 +2267,13 @@ if (btnTkt) {
   }
 };
 
-async function conectarSSE() {
-  cerrarSSE();
-  const token = getToken();
-  if (!token) return;
-  try {
-    const res = await api('/api/auth/eventos-token', { method: 'POST' });
-    const url = `/api/eventos?token=${encodeURIComponent(res.token)}`;
-    const es = new EventSource(url);
-    sseSource = es;
-
-    es.onopen = () => {
-      const st = $('#sseStatus');
-      if (st) { st.textContent = 'SSE: en vivo'; st.className = 'tag g'; }
-    };
-    es.onerror = () => {
-      const st = $('#sseStatus');
-      if (st) { st.textContent = 'SSE: reconectando...'; st.className = 'tag w'; }
-    };
-
-    const refrescarTodo = () => {
-      cargarMesas();
-      cargarPedidosAPI();
-      cargarComandas();
-      cargarCuentas();
-    };
-    ['pedido_creado', 'pedido_confirmado', 'pedido_cancelado', 'linea_cancelada', 'comanda_creada', 'comanda_estado', 'comanda_entregada', 'cuenta_enviada_caja', 'pago_parcial', 'cuenta_pagada', 'cuenta_cancelada', 'mesa_actualizada']
-      .forEach(ev => es.addEventListener(ev, refrescarTodo));
-  } catch (e) {
-    console.warn('SSE no iniciado:', e.message);
-  }
-}
-
-function cerrarSSE() {
-  if (sseSource) {
-    sseSource.close();
-    sseSource = null;
-  }
-}
-
 /* ---------- Inicialización ---------- */
 /* ---------- Login, rol y arranque ---------- */
 async function iniciarSesionApp() {
   const nav = $('nav');
   if (nav) nav.style.display = '';
   aplicarPermisosRol();
+  renderChipsKds();
   const u = getUsuarioActual();
   const vistaInicio = ROL_PERMISOS[u?.rol]?.inicio || 'orders';
 
@@ -1965,6 +2285,7 @@ async function iniciarSesionApp() {
     await cargarMenu();
   }
   conectarSSE();
+  iniciarRefresco();
   go(vistaInicio);
 }
 

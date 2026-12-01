@@ -8,5 +8,4 @@ __pycache__/
 .env
 impresiones/
 logs/
-.pytest_cache/
 

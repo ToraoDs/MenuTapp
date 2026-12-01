@@ -262,6 +262,7 @@ class Comanda(Base):
     estado: Mapped[EstadoComanda] = mapped_column(
         enum_column(EstadoComanda), default=EstadoComanda.PENDIENTE
     )
+    numero_area: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     recibida_en: Mapped[datetime] = mapped_column(default=utcnow)
     en_preparacion_en: Mapped[datetime | None] = mapped_column(default=None)
     lista_en: Mapped[datetime | None] = mapped_column(default=None)
@@ -277,6 +278,10 @@ class Comanda(Base):
     @property
     def mesa_numero(self) -> int:
         return self.pedido.mesa_numero
+
+    @property
+    def cuenta_id(self) -> int:
+        return self.pedido.cuenta_id
 
 
 class LineaPedido(Base):

@@ -7,10 +7,9 @@ Proyecto final de **Programación Avanzada** — Universidad Distrital Francisco
 ## Estado actual
 
 - **Backend completo:** autenticación, usuarios, mesas, menú, pedidos, comandas, cuentas, pagos, recibos, reportes y eventos SSE.
-- **29 pruebas automatizadas** pasando.
-- **Impresión simulada:** cada comanda se escribe como ticket de texto en `backend/impresiones/`.
-- **Tiempo real:** los tableros de cocina y caja pueden consumir `GET /api/eventos` mediante Server-Sent Events.
-- **Frontend:** interfaz web en `frontend/` (HTML, CSS y JavaScript sin dependencias) conectada a la API: inicio de sesión por rol, toma y revisión de pedidos, tablero de cocina, caja con pagos parciales, reportes y actualización en vivo por SSE. El backend la sirve en `/`.
+- **Impresión simulada:** cada comanda se escribe como ticket de texto en `backend/impresiones/`; las facturas de cuentas pagadas, en `backend/impresiones/facturas/`.
+- **Tiempo real:** los tableros de cocina y caja consumen `GET /api/eventos` mediante Server-Sent Events, con reconexión automática (token nuevo) y un refresco de respaldo cada 3 segundos de la vista activa.
+- **Frontend:** interfaz web en `frontend/` (HTML, CSS y JavaScript sin dependencias) conectada a la API: inicio de sesión por rol, toma y revisión de pedidos con ajuste de cantidades, tablero de cocina, caja con pagos parciales y factura imprimible, reportes y actualización en vivo por SSE. Adaptada a pantallas desde 360 px. El backend la sirve en `/`.
 
 ## Tecnologías
 
@@ -19,7 +18,6 @@ Proyecto final de **Programación Avanzada** — Universidad Distrital Francisco
 - SQLAlchemy 2
 - SQLite + Alembic
 - JWT con PyJWT
-- Pytest
 
 ## Requisitos
 
@@ -31,7 +29,7 @@ Proyecto final de **Programación Avanzada** — Universidad Distrital Francisco
 ```bash
 cd backend
 python3 -m venv .venv
-./.venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+./.venv/bin/pip install -r requirements.txt
 ./.venv/bin/alembic upgrade head
 ./.venv/bin/python -m uvicorn app.main:app --reload
 ```
@@ -39,22 +37,6 @@ python3 -m venv .venv
 La aplicación queda disponible en `http://127.0.0.1:8000` y la documentación interactiva en `http://127.0.0.1:8000/docs`.
 
 Al iniciar se crean las tablas si no existen, se aplican los datos iniciales y se completan las mesas hasta `MESAS_TOTAL` (46 por defecto). Para una base nueva también se puede usar `AUTO_CREATE_DB=true` sin ejecutar Alembic.
-
-### Migraciones
-
-```bash
-cd backend
-./.venv/bin/alembic upgrade head
-./.venv/bin/alembic current
-./.venv/bin/alembic check
-```
-
-Si una base creada por una versión anterior no tiene tabla `alembic_version`, marcar primero la revisión inicial y luego aplicar los cambios:
-
-```bash
-./.venv/bin/alembic stamp 95c5af3286e8
-./.venv/bin/alembic upgrade head
-```
 
 ### Variables de entorno
 
@@ -93,10 +75,10 @@ Copiar `backend/.env.example` a `backend/.env` y ajustar los valores. Las variab
 ## Flujo de uso
 
 1. El mesero inicia sesión, arma el pedido y lo revisa antes de enviarlo. Las mesas ocupadas se muestran marcadas y siguen seleccionables (el pedido se agrega a la cuenta abierta de esa mesa); la mesa libre más cercana queda preseleccionada.
-2. Al confirmar el pedido, el sistema genera una comanda por área: parrilla, sopas y entradas, o bebidas. Cada comanda se imprime en un archivo de texto.
-3. Cada encargado marca su comanda como `EN_PREPARACION` y luego `LISTO`; el patinador la marca como `ENTREGADO`.
+2. Al confirmar el pedido, el sistema genera una comanda por área: parrilla, sopas y entradas, o bebidas. Cada comanda se imprime en un archivo de texto y recibe un número consecutivo dentro de su área que se reinicia cada día.
+3. Cada encargado marca su comanda como `EN_PREPARACION` y luego `LISTO`; el patinador la marca como `ENTREGADO`. Los tableros ordenan las comandas de la más antigua a la más reciente y las identifican como `Mesa · Cuenta · Pedido · Comanda`. El patinador ve `LISTO` (por entregar) y `ENTREGADO`.
 4. El mesero envía la cuenta a caja cuando el pedido está confirmado.
-5. La cajera consulta la cuenta y registra uno o varios pagos (parciales y con distintos medios). En efectivo indica lo recibido y el sistema calcula el cambio; la cuenta cierra cuando el saldo llega a 0 y se obtiene el recibo. Si hace falta, puede cancelar platos mientras la cuenta no tenga pagos.
+5. La cajera consulta la cuenta y registra uno o varios pagos (parciales y con distintos medios). En efectivo indica lo recibido y el sistema calcula el cambio; la cuenta cierra cuando el saldo llega a 0 y se obtiene el recibo. Al cerrar la cuenta se abre la factura, que puede imprimir o descargar. Mientras la cuenta no tenga pagos, la cajera también puede cancelar platos o el pedido completo y ajustar cantidades.
 6. Administrador y cajera consultan reportes de ventas por fecha, método de pago, área y producto, el historial de ventas pedido por pedido y las cancelaciones con su motivo.
 
 ## Roles y áreas
@@ -172,10 +154,11 @@ curl -N "http://127.0.0.1:8000/api/eventos?token=<sse_token>"
 | `GET` | `/api/pedidos/mesa/{numero}` | Mesero, Administrador | Pedidos de una mesa |
 | `GET` | `/api/pedidos/{id}` | Mesero, Administrador | Consultar pedido |
 | `PUT` | `/api/pedidos/{id}` | Mesero, Administrador | Modificar pedido |
-| `DELETE` | `/api/pedidos/{id}` | Mesero, Administrador | Cancelar pedido lógicamente |
+| `DELETE` | `/api/pedidos/{id}` | Mesero (propio y sin enviar), Cajera, Administrador | Cancelar pedido lógicamente; una vez enviado a cocina solo Cajera o Administrador |
 | `DELETE` | `/api/pedidos/{id}/lineas/{linea_id}` | Mesero (borrador propio), Cajera, Administrador | Cancelar un plato con motivo |
+| `PATCH` | `/api/pedidos/{id}/lineas/{linea_id}` | Mesero (borrador propio), Cajera, Administrador | Ajustar la cantidad de una línea (1 a 99); no se permite con pagos registrados |
 | `POST` | `/api/pedidos/{id}/confirmar` | Mesero, Administrador | Confirmar y generar comandas |
-| `GET` | `/api/comandas` | Encargado de área, Patinador, Administrador | Listar comandas |
+| `GET` | `/api/comandas` | Encargado de área, Patinador, Administrador | Listar comandas activas y del día, de la más antigua a la más reciente; filtros `area` y `estado` (el patinador solo ve `LISTO` y `ENTREGADO`) |
 | `PUT` | `/api/comandas/{id}/estado` | Encargado de área, Administrador | Cambiar estado |
 | `POST` | `/api/comandas/{id}/entregar` | Patinador, Mesero, Administrador | Confirmar entrega |
 | `POST` | `/api/comandas/{id}/imprimir` | Encargado de área, Administrador | Reimprimir comanda |
@@ -186,6 +169,8 @@ curl -N "http://127.0.0.1:8000/api/eventos?token=<sse_token>"
 | `POST` | `/api/cuentas/{id}/enviar-caja` | Mesero, Administrador | Enviar cuenta a caja |
 | `POST` | `/api/cuentas/{id}/pagar` | Cajera, Administrador | Registrar un pago (parcial o total); la cuenta cierra con saldo 0 |
 | `GET` | `/api/cuentas/{id}/recibo` | Cajera, Administrador | Consultar recibo |
+| `GET` | `/api/cuentas/{id}/factura` | Cajera, Administrador | Factura en texto de una cuenta pagada (`409` si no está pagada) |
+| `POST` | `/api/cuentas/{id}/factura` | Cajera, Administrador | Guarda la factura en `impresiones/facturas/AAAA-MM-DD/` y devuelve el JSON |
 | `GET` | `/api/reportes/ventas` | Cajera, Administrador | Reporte de ventas por rango |
 | `GET` | `/api/reportes/productos` | Cajera, Administrador | Productos más vendidos |
 | `GET` | `/api/reportes/ventas/detalle` | Cajera, Administrador | Historial de ventas pedido por pedido |
@@ -199,29 +184,19 @@ curl -N "http://127.0.0.1:8000/api/eventos?token=<sse_token>"
 - Un producto libre requiere nombre, precio y área.
 - Las comandas siguen el orden `PENDIENTE → EN_PREPARACION → LISTO → ENTREGADO`, guardando la hora de cada cambio.
 - Un pedido se puede modificar o cancelar mientras todas sus comandas estén `PENDIENTE`. Si ya está en preparación, solo el administrador puede hacerlo.
+- El mesero solo cancela o ajusta cantidades en borradores propios (antes de enviar a cocina). Una vez enviado, solo la cajera o el administrador, y siempre antes de registrar un pago.
+- La cantidad por línea va de 1 a 99 unidades (`MAX_CANTIDAD_POR_LINEA`). Superarla devuelve `422` con el mensaje “Máximo 99 unidades por producto”. No existe un tope de dinero por pedido.
+- Al ajustar la cantidad de una línea ya enviada se actualiza la comanda y se genera un ticket `ajuste-*.txt` en la carpeta del área; si la comanda ya está `ENTREGADO` solo se actualiza la línea.
+- Cada comanda tiene `numero_area`, consecutivo por área y por día local. El `id` global de la comanda no cambia.
+- La factura solo se genera para cuentas `PAGADA` y solo la ven la cajera y el administrador.
 - La cancelación es lógica: el pedido conserva su historial, se marca `CANCELADO` y deja de sumar en la cuenta.
-- Una cuenta admite varios pagos (parciales y con distintos medios). Cada pago aplica `min(recibido, saldo)` y la cuenta se cierra solo cuando el saldo llega a 0. Solo el efectivo admite cambio; tarjeta y transferencia no pueden superar el saldo.
+- Una cuenta admite varios pagos (parciales y con distintos medios). Cada pago aplica `min(recibido, saldo)` y la cuenta se cierra solo cuando el saldo llega a 0. Solo el efectivo admite cambio; tarjeta y transferencia no pueden superar el saldo, y el valor recibido debe ser mayor que cero.
 - Con pagos registrados no se pueden cancelar pedidos ni platos, ni modificar pedidos de esa cuenta.
 - Cancelar un plato de un pedido ya enviado lo marca cancelado (deja de sumar y sale de la comanda); en un borrador lo elimina. Si la cuenta se queda sin pedidos activos pasa a `CANCELADA` y la mesa se libera.
 - En el tablero de cocina, los platos cancelados de una comanda activa se muestran tachados con su motivo; una comanda sin platos activos pasa a `CANCELADA` y deja de ofrecer reimpresión.
 - Cancelar platos: el mesero solo en borradores propios; la cajera y el administrador también en pedidos enviados. Las cancelaciones de pedidos enviados aparecen en el reporte de cancelaciones.
 - Los productos, categorías, grupos y opciones se desactivan lógicamente para no romper pedidos históricos.
 - El reporte de ventas usa cuentas pagadas y fechas en la zona horaria configurada.
-
-## Pruebas
-
-```bash
-cd backend
-./.venv/bin/python -m pytest -q
-```
-
-Resultado esperado:
-
-```
-29 passed
-```
-
-Las pruebas cubren autenticación y permisos, menú y áreas, CRUD administrativo, validación de pedidos y opciones, generación y transiciones de comandas, impresión/reimpresión, entrega, cuentas, pagos parciales y mixtos, cancelación de pedidos y platos, recibos, reportes (incluido historial y cancelaciones) y token SSE.
 
 ## Estructura del proyecto
 
@@ -236,7 +211,7 @@ backend/
     schemas.py           # Esquemas Pydantic
     security.py          # Hash, JWT, tokens SSE y permisos
     events.py            # Bus SSE en memoria
-    impresion.py         # Tickets simulados en archivos
+    impresion.py         # Comandas, ajustes y facturas simuladas en archivos
     services.py          # Reglas de negocio
     seed.py              # Datos iniciales
     routers/
@@ -248,10 +223,9 @@ backend/
       reportes.py        # Ventas, productos, historial por pedido y cancelaciones
       eventos.py         # Endpoint SSE
   alembic/               # Migraciones
-  tests/
-  pdv.db                 # Base de datos SQLite (generada)
-  impresiones/           # Tickets simulados (generada)
-  logs/                  # Logs (generada)
+  pdv.db                 # Base de datos SQLite
+  impresiones/           # Comandas, ajustes y facturas simuladas
+  logs/                  # Logs
 frontend/                # Interfaz web conectada a la API (index.html, app.js, styles.css)
 documentos/              # Documento del proyecto y diagramas
 ```

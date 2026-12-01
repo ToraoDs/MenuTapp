@@ -1,11 +1,14 @@
 import logging
 from collections import Counter
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .config import settings
 from .events import evento_bus
-from .impresion import imprimir_comanda
+from .impresion import imprimir_ajuste, imprimir_comanda
 from .models import (
     AreaPreparacion,
     Comanda,
@@ -26,9 +29,35 @@ from .schemas import LineaIn
 
 logger = logging.getLogger(__name__)
 
+ZONA = ZoneInfo(settings.app_timezone)
+
 
 class DomainError(Exception):
     pass
+
+
+def rango_dia_local(referencia: datetime | None = None) -> tuple[datetime, datetime]:
+    referencia = referencia or utcnow()
+    local = referencia.replace(tzinfo=timezone.utc).astimezone(ZONA)
+    inicio_local = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    fin_local = inicio_local + timedelta(days=1)
+    inicio = inicio_local.astimezone(timezone.utc).replace(tzinfo=None)
+    fin = fin_local.astimezone(timezone.utc).replace(tzinfo=None)
+    return inicio, fin
+
+
+def siguiente_numero_area(
+    db: Session, area: AreaPreparacion, referencia: datetime | None = None
+) -> int:
+    inicio, fin = rango_dia_local(referencia)
+    maximo = db.scalar(
+        select(func.max(Comanda.numero_area)).where(
+            Comanda.area == area,
+            Comanda.recibida_en >= inicio,
+            Comanda.recibida_en < fin,
+        )
+    )
+    return (maximo or 0) + 1
 
 
 def _publicar(tipo: str, **datos) -> None:
@@ -171,12 +200,14 @@ def confirmar_pedido(db: Session, pedido: Pedido) -> Pedido:
         if linea.activa:
             por_area.setdefault(linea.area, []).append(linea)
 
+    ahora = utcnow()
     for area, lineas in por_area.items():
         comanda = Comanda(
             pedido=pedido,
             area=area,
+            numero_area=siguiente_numero_area(db, area, ahora),
             estado=EstadoComanda.PENDIENTE,
-            recibida_en=utcnow(),
+            recibida_en=ahora,
         )
         for linea in lineas:
             linea.comanda = comanda
@@ -210,6 +241,7 @@ def confirmar_pedido(db: Session, pedido: Pedido) -> Pedido:
         _publicar(
             "comanda_creada",
             comanda_id=comanda.id,
+            numero_area=comanda.numero_area,
             pedido_id=pedido.id,
             area=comanda.area.value,
             mesa_numero=pedido.mesa_numero,
@@ -276,6 +308,66 @@ def cancelar_pedido(
         mesero_id=pedido.mesero_id,
         cancelado_por_id=usuario.id,
     )
+
+
+def actualizar_cantidad_linea(
+    db: Session, linea: LineaPedido, cantidad: int, usuario: Usuario
+) -> Pedido:
+    pedido = linea.pedido
+    if pedido.cancelado_en is not None:
+        raise DomainError("El pedido está cancelado")
+    if pedido.cuenta.estado != EstadoCuenta.ABIERTA:
+        raise DomainError("No se puede modificar una línea de una cuenta cerrada")
+    if linea.cancelada_en is not None:
+        raise DomainError("La línea está cancelada")
+    if pedido.cuenta.pagos:
+        raise DomainError(
+            "La cuenta ya tiene pagos registrados; no se pueden cambiar cantidades"
+        )
+    comanda = linea.comanda
+    if comanda is not None and comanda.estado == EstadoComanda.CANCELADA:
+        raise DomainError("La comanda de esta línea está cancelada")
+
+    anterior = linea.cantidad
+    if cantidad == anterior:
+        return pedido
+
+    linea.cantidad = cantidad
+    db.commit()
+    db.refresh(pedido)
+
+    if comanda is not None:
+        if comanda.estado != EstadoComanda.ENTREGADO:
+            try:
+                imprimir_ajuste(comanda, linea, anterior, cantidad)
+            except OSError:
+                logger.exception("No se pudo imprimir el ajuste de la comanda %s", comanda.id)
+        _publicar(
+            "linea_actualizada",
+            linea_id=linea.id,
+            pedido_id=pedido.id,
+            cuenta_id=pedido.cuenta_id,
+            comanda_id=comanda.id,
+            area=comanda.area.value,
+            mesa_numero=pedido.mesa_numero,
+            mesero_id=pedido.mesero_id,
+            cantidad_anterior=anterior,
+            cantidad=cantidad,
+            actualizado_por_id=usuario.id,
+        )
+    else:
+        _publicar(
+            "linea_actualizada",
+            linea_id=linea.id,
+            pedido_id=pedido.id,
+            cuenta_id=pedido.cuenta_id,
+            mesa_numero=pedido.mesa_numero,
+            mesero_id=pedido.mesero_id,
+            cantidad_anterior=anterior,
+            cantidad=cantidad,
+            actualizado_por_id=usuario.id,
+        )
+    return pedido
 
 
 def cancelar_linea(

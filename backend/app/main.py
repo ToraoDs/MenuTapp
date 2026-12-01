@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -14,6 +15,7 @@ from .database import Base, SessionLocal, engine
 from .events import evento_bus
 from .logging_config import configurar_logging
 from .routers import auth, cuentas, eventos, menu, pedidos, reportes, usuarios
+from .schemas import MAX_CANTIDAD_POR_LINEA
 from .seed import seed_if_empty
 from .services import DomainError
 
@@ -47,6 +49,28 @@ async def domain_error_handler(_request: Request, exc: DomainError):
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         content={"detail": str(exc)},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(_request: Request, exc: RequestValidationError):
+    mensajes = []
+    for error in exc.errors():
+        loc = error.get("loc") or ()
+        campo = str(loc[-1]) if loc else ""
+        if campo == "cantidad" and error["type"] == "less_than_equal":
+            mensaje = f"Máximo {MAX_CANTIDAD_POR_LINEA} unidades por producto"
+        elif campo == "cantidad" and error["type"] == "greater_than_equal":
+            mensaje = "La cantidad mínima es 1 unidad"
+        elif campo and campo != "body":
+            mensaje = f"{campo}: {error['msg']}"
+        else:
+            mensaje = error["msg"]
+        if mensaje not in mensajes:
+            mensajes.append(mensaje)
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        content={"detail": "; ".join(mensajes)},
     )
 
 
